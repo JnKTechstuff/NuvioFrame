@@ -1,4 +1,4 @@
-name: Nuvio aarch64 Flatpak
+name: Nuvio native Linux aarch64 bundle
 
 on:
   pull_request:
