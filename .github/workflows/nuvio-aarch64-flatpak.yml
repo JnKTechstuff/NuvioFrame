@@ -47,12 +47,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Prepare test runtime configuration
         shell: bash
         run: |
+          mkdir -p "${RUNNER_TEMP}/android-sdk"
           cat > local.properties <<EOF
           NUVIO_SUPABASE_URL=https://example.invalid
           NUVIO_SUPABASE_ANON_KEY=test
@@ -64,7 +62,7 @@ jobs:
           SENTRY_DESKTOP_DSN=
           NUVIO_DESKTOP_VERSION_NAME=${RELEASE_VERSION}
           NUVIO_DESKTOP_VERSION_CODE=1
-          sdk.dir=${ANDROID_HOME}
+          sdk.dir=${RUNNER_TEMP}/android-sdk
           EOF
 
       - name: Build the ARM64 Nuvio engine
