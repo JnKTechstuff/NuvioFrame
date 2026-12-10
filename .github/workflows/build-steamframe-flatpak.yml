@@ -31,10 +31,21 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Install Flatpak & build dependencies
+      - name: Install Flatpak & native player_bridge dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder python3-yaml
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            flatpak \
+            flatpak-builder \
+            python3-yaml \
+            libmpv-dev \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxext-dev
 
       - name: Add Flathub remote & install GNOME 50 aarch64 runtime
         run: |
