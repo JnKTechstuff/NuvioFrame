@@ -37,7 +37,7 @@ The common playback layer now detects a `VrVideoLayout`:
 - side-by-side or reversed side-by-side
 - top-bottom or reversed top-bottom
 
-The detection result is metadata only until the native VR renderer is available. It is exposed in stream information so test clips can be verified before immersive rendering is enabled. The Linux build now installs OpenXR and Vulkan development packages, allowing a small native capability probe and later renderer target to link against the system OpenXR loader. This does not yet create a headset session or render video.
+The detection result is metadata only until the native VR renderer is available. It is exposed in stream information so test clips can be verified before immersive rendering is enabled. The Linux build now installs OpenXR and Vulkan development packages. The native probe now has an opt-in Vulkan-backed OpenXR session check: launch with `NUVIO_OPENXR_SESSION_PROBE=1` to verify that the runtime can create an OpenXR session on Steam Frame. This check creates and destroys the session without taking over normal flat playback or rendering video.
 
 ## Native renderer boundary
 
@@ -62,11 +62,12 @@ The detection result is metadata only until the native VR renderer is available.
 ## Implementation order
 
 1. Add a Linux ARM64 OpenXR capability probe behind a runtime feature flag.
-2. Create an OpenXR session and clear-color stereo swapchain without video.
-3. Render a generated UV test pattern for mono, SBS, and top-bottom layouts.
-4. Import the native decoded video frame and replace the test texture.
-5. Add recenter and controller menu/back controls.
-6. Validate the local clips in `outputs/vr-test-clips` on Steam Frame.
-7. Enable the feature only after the normal flat player and fallback path remain green.
+2. Create and validate an OpenXR session through the Vulkan graphics binding.
+3. Create an OpenXR session and clear-color stereo swapchain without video.
+4. Render a generated UV test pattern for mono, SBS, and top-bottom layouts.
+5. Import the native decoded video frame and replace the test texture.
+6. Add recenter and controller menu/back controls.
+7. Validate the local clips in `outputs/vr-test-clips` on Steam Frame.
+8. Enable the feature only after the normal flat player and fallback path remain green.
 
 The UV clips in the local test pack are intentionally not committed to the repository; they are test fixtures for the renderer and projection mapping only.
