@@ -27,6 +27,29 @@ class PlayerChaptersTest {
         assertEquals("A", normalized.first().title)
     }
 
+
+    @Test
+    fun normalizeDropsRecapAndOpeningSegments() {
+        val normalized = PlayerChapters.normalize(
+            listOf(
+                PlayerChapter(0L, "Previously on Nuvio"),
+                PlayerChapter(60_000L, "Chapter 1"),
+                PlayerChapter(120_000L, "The Story"),
+                PlayerChapter(180_000L, "End Credits"),
+            ),
+        )
+        assertEquals(listOf(60_000L, 120_000L), normalized.map { it.startMs })
+        assertEquals(listOf(null, "The Story"), normalized.map { it.title })
+    }
+
+    @Test
+    fun normalizeClearsNumberedChapterTitles() {
+        val normalized = PlayerChapters.normalize(
+            listOf(PlayerChapter(0L, "Chapter 1"), PlayerChapter(60_000L, "Chapter 2")),
+        )
+        assertEquals(listOf(null, null), normalized.map { it.title })
+    }
+
     @Test
     fun indexIsTheChapterPlayingAtThePosition() {
         assertEquals(0, PlayerChapters.indexAt(chapters, 0L))
