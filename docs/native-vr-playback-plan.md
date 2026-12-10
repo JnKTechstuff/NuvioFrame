@@ -16,7 +16,7 @@ The common playback layer now detects a `VrVideoLayout`:
 - side-by-side or reversed side-by-side
 - top-bottom or reversed top-bottom
 
-The detection result is metadata only until the native VR renderer is available. It is exposed in stream information so test clips can be verified before immersive rendering is enabled.
+The detection result is metadata only until the native VR renderer is available. It is exposed in stream information so test clips can be verified before immersive rendering is enabled. The Linux build now installs OpenXR and Vulkan development packages, allowing a small native capability probe and later renderer target to link against the system OpenXR loader. This does not yet create a headset session or render video.
 
 ## Native renderer boundary
 
