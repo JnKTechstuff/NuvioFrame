@@ -67,7 +67,7 @@ index 23474ee..3bfee28 100644
      avbuf->status = V4L2BUF_IN_DRIVER;
  
 diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
-index be1df37..54e6d47 100644
+index be1df37..4192407 100644
 --- a/libavcodec/v4l2_context.c
 +++ b/libavcodec/v4l2_context.c
 @@ -192,6 +192,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
@@ -79,11 +79,13 @@ index be1df37..54e6d47 100644
      if (evt.type != V4L2_EVENT_SOURCE_CHANGE)
          return 0;
  
-@@ -201,7 +203,22 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -201,7 +203,24 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return 0;
      }
  
 -    if (v4l2_resolution_changed(&s->capture, &cap_fmt)) {
++    s->source_change_seen = 1;
++
 +    av_log(logger(ctx), AV_LOG_WARNING,
 +           "STEAMFRAME_DIAG source change fourcc=%s size=%ux%u image=%u stride=%u\n",
 +           av_fourcc2str(cap_fmt.fmt.pix_mp.pixelformat), cap_fmt.fmt.pix_mp.width,
@@ -103,7 +105,7 @@ index be1df37..54e6d47 100644
          s->capture.height = v4l2_get_height(&cap_fmt);
          s->capture.width = v4l2_get_width(&cap_fmt);
          s->capture.sample_aspect_ratio = v4l2_get_sar(&s->capture);
-@@ -212,6 +229,9 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -212,6 +231,9 @@ static int v4l2_handle_event(V4L2Context *ctx)
  
      s->reinit = 1;
  
@@ -113,7 +115,7 @@ index be1df37..54e6d47 100644
      if (s->avctx)
          ret = ff_set_dimensions(s->avctx, s->capture.width, s->capture.height);
      if (ret < 0)
-@@ -223,6 +243,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -223,6 +245,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return AVERROR(EINVAL);
      }
  
@@ -122,7 +124,59 @@ index be1df37..54e6d47 100644
      /* reinit executed */
      return 1;
  }
-@@ -484,6 +506,10 @@ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfm
+@@ -324,27 +348,8 @@ start:
+         return NULL;
+     }
+ 
+-    /* 0. handle errors */
+-    if (pfd.revents & POLLERR) {
+-        /* if we are trying to get free buffers but none have been queued yet,
+-         * or if no buffers have been allocated yet, no need to raise a warning
+-         */
+-        if (timeout == 0) {
+-            if (!ctx->buffers)
+-                return NULL;
+-
+-            for (i = 0; i < ctx->num_buffers; i++) {
+-                if (ctx->buffers[i].status != V4L2BUF_AVAILABLE)
+-                    av_log(logger(ctx), AV_LOG_WARNING, "%s POLLERR\n", ctx->name);
+-            }
+-        }
+-        else
+-            av_log(logger(ctx), AV_LOG_WARNING, "%s POLLERR\n", ctx->name);
+-
+-        return NULL;
+-    }
+-
+-    /* 1. handle resolution changes */
++    /* A source change may arrive together with POLLERR before CAPTURE has
++     * started. Process the event first so the real format can be installed. */
+     if (pfd.revents & POLLPRI) {
+         ret = v4l2_handle_event(ctx);
+         if (ret < 0) {
+@@ -360,6 +365,21 @@ start:
+         }
+     }
+ 
++    if (pfd.revents & POLLERR) {
++        if (timeout == 0) {
++            if (!ctx->buffers)
++                return NULL;
++
++            for (i = 0; i < ctx->num_buffers; i++) {
++                if (ctx->buffers[i].status != V4L2BUF_AVAILABLE)
++                    av_log(logger(ctx), AV_LOG_WARNING, "%s POLLERR\n", ctx->name);
++            }
++        } else {
++            av_log(logger(ctx), AV_LOG_WARNING, "%s POLLERR\n", ctx->name);
++        }
++        return NULL;
++    }
++
+     /* 2. dequeue the buffer */
+     if (pfd.revents & (POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM)) {
+ 
+@@ -484,6 +504,10 @@ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfm
      ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_TRY_FMT, fmt);
      if (ret)
          return AVERROR(EINVAL);
@@ -133,7 +187,7 @@ index be1df37..54e6d47 100644
  
      return 0;
  }
-@@ -499,8 +525,10 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
+@@ -499,8 +523,10 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
  
      if (pixfmt != AV_PIX_FMT_NONE) {
          ret = v4l2_try_raw_format(ctx, pixfmt);
@@ -145,7 +199,7 @@ index be1df37..54e6d47 100644
      }
  
      for (;;) {
-@@ -729,6 +757,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -729,6 +755,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      req.count = ctx->num_buffers;
      req.memory = V4L2_MEMORY_MMAP;
      req.type = ctx->type;
@@ -154,7 +208,7 @@ index be1df37..54e6d47 100644
      ret = ioctl(s->fd, VIDIOC_REQBUFS, &req);
      if (ret < 0) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_REQBUFS failed: %s\n", ctx->name, strerror(errno));
-@@ -736,6 +766,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -736,6 +764,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      }
  
      ctx->num_buffers = req.count;
@@ -162,7 +216,7 @@ index be1df37..54e6d47 100644
      ctx->buffers = av_mallocz(ctx->num_buffers * sizeof(V4L2Buffer));
      if (!ctx->buffers) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s malloc enomem\n", ctx->name);
-@@ -746,9 +777,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -746,9 +775,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
          ctx->buffers[i].context = ctx;
          ret = ff_v4l2_buffer_initialize(&ctx->buffers[i], i);
          if (ret < 0) {
@@ -174,7 +228,6 @@ index be1df37..54e6d47 100644
      }
  
      av_log(logger(ctx), AV_LOG_DEBUG, "%s: %s %02d buffers initialized: %04ux%04u, sizeimage %08u, bytesperline %08u\n", ctx->name,
-
 diff --git a/libavcodec/v4l2_fmt.c b/libavcodec/v4l2_fmt.c
 index 6df47e3..8a478f0 100644
 --- a/libavcodec/v4l2_fmt.c
@@ -189,4 +242,63 @@ index 6df47e3..8a478f0 100644
      { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(MJPEG) },
      { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(JPEG) },
  #ifdef V4L2_PIX_FMT_SRGGB8
-
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index 4ba33dc..b02a0a7 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -53,6 +53,8 @@ typedef struct V4L2m2mContext {
+     sem_t refsync;
+     atomic_uint refcount;
+     int reinit;
++    int wait_for_source_change;
++    int source_change_seen;
+ 
+     /* null frame/packet received */
+     int draining;
+diff --git a/libavcodec/v4l2_m2m.c b/libavcodec/v4l2_m2m.c
+index 15415cf..ab0620d 100644
+--- a/libavcodec/v4l2_m2m.c
++++ b/libavcodec/v4l2_m2m.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <linux/videodev2.h>
++#include <string.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
+@@ -78,6 +79,18 @@ static int v4l2_prepare_contexts(V4L2m2mContext *s, int probe)
+     if (ret < 0)
+         return ret;
+ 
++    if (!probe) {
++        s->source_change_seen = 0;
++        s->wait_for_source_change = s->avctx &&
++            s->avctx->codec_id == AV_CODEC_ID_HEVC &&
++            (strstr((const char *)cap.driver, "iris") != NULL ||
++             strstr((const char *)cap.card, "iris") != NULL);
++        if (s->wait_for_source_change)
++            av_log(log_ctx, AV_LOG_WARNING,
++                   "STEAMFRAME_DIAG waiting for HEVC source change on %s/%s\n",
++                   cap.driver, cap.card);
++    }
++
+     av_log(log_ctx, probe ? AV_LOG_DEBUG : AV_LOG_INFO,
+                      "driver '%s' on card '%s' in %s mode\n", cap.driver, cap.card,
+                      v4l2_mplane_video(&cap) ? "mplane" :
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index aa2d759..63bb503 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -54,6 +54,11 @@ static int v4l2_try_start(AVCodecContext *avctx)
+     if (capture->streamon)
+         return 0;
+ 
++    /* Iris reports its actual HEVC capture format after parsing the
++     * bytestream. Do not queue placeholder NV12 buffers before that event. */
++    if (s->wait_for_source_change && !s->source_change_seen)
++        return 0;
++
+     /* 2. get the capture format */
+     capture->format.type = capture->type;
+     ret = ioctl(s->fd, VIDIOC_G_FMT, &capture->format);
