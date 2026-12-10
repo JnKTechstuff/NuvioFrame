@@ -1782,13 +1782,14 @@ void appendHardwareDiagnosticLine(const char *level, const std::string &prefix, 
 
     std::ofstream out(dir / "steamframe-hwdec.log", std::ios::app);
     if (!out) return;
-    out << "[" << (level ? level : "unknown") << "] "
+    out << "[" << (g_get_monotonic_time() / 1000) << "ms] "
+        << "[" << (level ? level : "unknown") << "] "
         << (prefix.empty() ? "" : "[" + prefix + "] ")
         << redactDiagnosticText(text) << '\n';
 }
 
 void appendHardwareDiagnostic(const mpv_event_log_message *msg) {
-    if (!msg || !msg->text || msg->log_level > MPV_LOG_LEVEL_INFO) return;
+    if (!msg || !msg->text || msg->log_level > MPV_LOG_LEVEL_V) return;
     std::string prefix = msg->prefix ? msg->prefix : "";
     std::string text = msg->text;
     std::string lower = prefix + " " + text;
@@ -1800,6 +1801,16 @@ void appendHardwareDiagnostic(const mpv_event_log_message *msg) {
         lower.find("video chain") == std::string::npos &&
         lower.find("video output") == std::string::npos &&
         lower.find("vo:") == std::string::npos &&
+        lower.find("vo/") == std::string::npos &&
+        lower.find("gpu") == std::string::npos &&
+        lower.find("egl") == std::string::npos &&
+        lower.find("opengl") == std::string::npos &&
+        lower.find("renderer") == std::string::npos &&
+        lower.find("display") == std::string::npos &&
+        lower.find("frame") == std::string::npos &&
+        lower.find("drop") == std::string::npos &&
+        lower.find("cache") == std::string::npos &&
+        lower.find("avsync") == std::string::npos &&
         lower.find("ffmpeg/video") == std::string::npos &&
         msg->log_level > MPV_LOG_LEVEL_WARN) {
         return;
@@ -1833,7 +1844,14 @@ void appendPlaybackMetrics(mpv_handle *mpv) {
         " delayed=" + diagnosticProperty(mpv, "vo-delayed-frame-count") +
         " avsync=" + diagnosticProperty(mpv, "avsync") +
         " avsync-change=" + diagnosticProperty(mpv, "total-avsync-change") +
+        " codec=" + diagnosticProperty(mpv, "video-codec") +
+        " video-bitrate=" + diagnosticProperty(mpv, "video-bitrate") +
+        " audio-bitrate=" + diagnosticProperty(mpv, "audio-bitrate") +
+        " audio-output=" + diagnosticProperty(mpv, "current-ao") +
+        " speed=" + diagnosticProperty(mpv, "speed") +
+        " display-fps=" + diagnosticProperty(mpv, "estimated-display-fps") +
         " cache-seconds=" + diagnosticProperty(mpv, "demuxer-cache-duration") +
+        " cache-speed=" + diagnosticProperty(mpv, "cache-speed") +
         " cache-paused=" + diagnosticProperty(mpv, "paused-for-cache");
     appendHardwareDiagnosticLine("info", "nuvio-metrics", line);
 }
@@ -1896,7 +1914,9 @@ void runEventLoop(Player *player) {
                         }
                     }
                     NUVIO_LOG("mpv[%s] %s: %s", msg->level, msg->prefix, msg->text);
-                    sendPlayerLog(env, player, msg);
+                    if (msg->log_level <= MPV_LOG_LEVEL_INFO) {
+                        sendPlayerLog(env, player, msg);
+                    }
                 }
                 break;
             }
@@ -2067,7 +2087,10 @@ JNIEXPORT jlong JNICALL NP(create)(
 
     auto configure = [&](mpv_handle *m, const char *gpuCtx, const char *hwdec) {
         // Surface mpv's own diagnostics (drained by the event thread).
-        mpv_request_log_messages(m, nuvioDebug() ? "v" : "info");
+        // Temporary Steam Frame diagnostics: request verbose mpv messages. Only
+        // hardware/video/render/cache lines are written to the sanitized file;
+        // verbose messages are not forwarded into the app's general log sink.
+        mpv_request_log_messages(m, "v");
         // Embed into the host AWT Canvas's X11 window.
         if (!wid.empty()) mpv_set_option_string(m, "wid", wid.c_str());
 
