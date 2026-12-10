@@ -50,7 +50,7 @@ modules:
       - name: ffmpeg-steamframe-p010
         buildsystem: simple
         build-commands:
-          - ./configure --prefix=/app --libdir=/app/lib --enable-shared --disable-static --disable-programs --disable-doc --enable-v4l2-m2m
+          - ./configure --prefix=/app --libdir=/app/lib --enable-shared --disable-static --disable-programs --disable-doc --enable-v4l2-m2m --enable-openssl --enable-protocol=http --enable-protocol=https --enable-protocol=tcp --enable-protocol=tls
           - make -j${FLATPAK_BUILDER_N_JOBS:-4}
           - make install
         sources:
