@@ -134,6 +134,7 @@ struct Player {
     int snapStill = 0;          // consecutive snapshots identical to the last pushed one
     int snapSkip = 0;           // composite ticks left before the next request while still
     bool overlayDirtyReported = false;
+    int64_t lastHiddenCompositeCheckUs = 0;
     std::string lastUpdateJs;
     // Controls-state payload buffering (macOS/Windows parity): the first
     // updateControls arrives before the page defines window.playerControls, so a
@@ -810,6 +811,20 @@ void compositeOverlay(Player *player) {
     GdkWindow *gw = gtk_widget_get_window(player->gtkWindow);
     if (!gw) return;
     Display *dpy = GDK_WINDOW_XDISPLAY(gw);
+    // Hidden playback does not need a 30 Hz X11/mpv polling loop. Keep an
+    // 8 Hz check for pause/loading and host resize; visible controls retain
+    // the 30 Hz snapshot cadence. Avoid delaying removal of a pushed overlay.
+    const bool overlayRequested = player->overlayActive || player->fadeTicks > 0 ||
+                                  player->toastTicks > 0 || player->skipPromptShown ||
+                                  player->nextEpisodeShown || player->openingShown;
+    if (!overlayRequested && !player->overlayPushed) {
+        const int64_t nowUs = g_get_monotonic_time();
+        if (player->lastHiddenCompositeCheckUs > 0 &&
+            nowUs - player->lastHiddenCompositeCheckUs < 125000) return;
+        player->lastHiddenCompositeCheckUs = nowUs;
+    } else {
+        player->lastHiddenCompositeCheckUs = 0;
+    }
     // Also composite while loading (before the first frame, or during a rebuffer)
     // so Nuvio's loading screen — poster, title, spinner — shows over mpv's black
     // instead of a bare black screen. mpv is not decoding then, so it is free.
