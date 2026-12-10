@@ -2237,6 +2237,14 @@ void appendPlaybackMetrics(mpv_handle *mpv) {
         " container-fps=" + diagnosticProperty(mpv, "container-fps") +
         " source-pixfmt=" + diagnosticProperty(mpv, "video-params/pixelformat") +
         " source-hw-pixfmt=" + diagnosticProperty(mpv, "video-params/hw-pixelformat") +
+        " video-format=" + diagnosticProperty(mpv, "video-format") +
+        " video-frame-info=" + diagnosticProperty(mpv, "video-frame-info") +
+        " video-pts=" + diagnosticProperty(mpv, "video-pts") +
+        " audio-pts=" + diagnosticProperty(mpv, "audio-pts") +
+        " video-selected=" + diagnosticProperty(mpv, "current-tracks/video/selected") +
+        " audio-selected=" + diagnosticProperty(mpv, "current-tracks/audio/selected") +
+        " vo-configured=" + diagnosticProperty(mpv, "vo-configured") +
+        " vo-pixelformat=" + diagnosticProperty(mpv, "video-out-params/pixelformat") +
         " output-pixfmt=" + diagnosticProperty(mpv, "video-out-params/pixelformat") +
         " output-fps=" + diagnosticProperty(mpv, "estimated-vf-fps") +
         " drops=" + diagnosticProperty(mpv, "frame-drop-count") +
@@ -2391,6 +2399,14 @@ void runEventLoop(Player *player) {
             }
             case MPV_EVENT_END_FILE: {
                 auto *end = static_cast<mpv_event_end_file *>(event->data);
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine(
+                        end && end->reason == MPV_END_FILE_REASON_ERROR ? "error" : "info",
+                        "nuvio-startup",
+                        std::string("event=END_FILE reason=") +
+                            (end ? std::to_string(end->reason) : "unknown") +
+                            " error=" + (end ? std::to_string(end->error) : "unknown"));
+                }
                 if (end && end->reason == MPV_END_FILE_REASON_EOF) {
                     player->ended.store(true);
                 }
@@ -2402,9 +2418,53 @@ void runEventLoop(Player *player) {
             case MPV_EVENT_START_FILE:
                 player->ended.store(false);
                 player->firstFrameShown.store(false);  // re-show loading for the new file
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=START_FILE " +
+                        std::string("video-format=") + diagnosticProperty(player->mpv, "video-format") +
+                        " audio-format=" + diagnosticProperty(player->mpv, "audio-format"));
+                }
+                break;
+            case MPV_EVENT_FILE_LOADED:
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=FILE_LOADED " +
+                        std::string("duration=") + diagnosticProperty(player->mpv, "duration") +
+                        " video-format=" + diagnosticProperty(player->mpv, "video-format") +
+                        " audio-format=" + diagnosticProperty(player->mpv, "audio-format") +
+                        " video-params=" + diagnosticProperty(player->mpv, "video-params/w") +
+                        "x" + diagnosticProperty(player->mpv, "video-params/h"));
+                }
+                break;
+            case MPV_EVENT_VIDEO_RECONFIG:
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=VIDEO_RECONFIG " +
+                        std::string("vo=") + diagnosticProperty(player->mpv, "current-vo") +
+                        " vo-configured=" + diagnosticProperty(player->mpv, "vo-configured") +
+                        " hwdec=" + diagnosticProperty(player->mpv, "hwdec-current") +
+                        " source-pixfmt=" + diagnosticProperty(player->mpv, "video-params/pixelformat") +
+                        " source-hw-pixfmt=" + diagnosticProperty(player->mpv, "video-params/hw-pixelformat") +
+                        " output-pixfmt=" + diagnosticProperty(player->mpv, "video-out-params/pixelformat"));
+                }
+                break;
+            case MPV_EVENT_AUDIO_RECONFIG:
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=AUDIO_RECONFIG audio-format=" + diagnosticProperty(player->mpv, "audio-format") +
+                        " ao=" + diagnosticProperty(player->mpv, "current-ao"));
+                }
                 break;
             case MPV_EVENT_PLAYBACK_RESTART:
                 player->firstFrameShown.store(true);
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=PLAYBACK_RESTART " +
+                        std::string("video-pts=") + diagnosticProperty(player->mpv, "video-pts") +
+                        " audio-pts=" + diagnosticProperty(player->mpv, "audio-pts") +
+                        " video-format=" + diagnosticProperty(player->mpv, "video-format") +
+                        " vo-configured=" + diagnosticProperty(player->mpv, "vo-configured"));
+                }
                 break;
             case MPV_EVENT_SHUTDOWN:
                 player->running.store(false);
@@ -2730,8 +2790,17 @@ JNIEXPORT jlong JNICALL NP(create)(
 
     player->audioErrorSeen.store(false);
     std::string url = jstringToUtf8(env, sourceUrl);
+    const auto loadStarted = std::chrono::steady_clock::now();
     const char *cmd[] = {"loadfile", url.c_str(), nullptr};
-    mpv_command(player->mpv, cmd);
+    const int loadResult = mpv_command(player->mpv, cmd);
+    const auto loadElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - loadStarted).count();
+    appendHardwareDiagnosticLine(
+        loadResult < 0 ? "error" : (loadElapsedMs >= 5000 ? "warn" : "info"),
+        "nuvio-startup",
+        "event=LOADFILE_COMMAND result=" + std::to_string(loadResult) +
+        " duration-ms=" + std::to_string(loadElapsedMs) +
+        " source=" + (url.empty() ? "empty" : "present"));
 
     // Bring up the WebKitGTK controls overlay now so it can render the loading
     // screen (poster + title + spinner) over mpv's black frame while the stream
