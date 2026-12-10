@@ -38,8 +38,8 @@ class PlayerChaptersTest {
                 PlayerChapter(180_000L, "End Credits"),
             ),
         )
-        assertEquals(listOf(120_000L), normalized.map { it.startMs })
-        assertEquals("The Story", normalized.single().title)
+        assertEquals(listOf(60_000L, 120_000L), normalized.map { it.startMs })
+        assertEquals(listOf(null, "The Story"), normalized.map { it.title })
     }
 
     @Test
