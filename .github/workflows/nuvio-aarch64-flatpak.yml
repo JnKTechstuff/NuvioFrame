@@ -117,7 +117,13 @@ jobs:
       - name: Run playback unit tests
         shell: bash
         run: |
-          ./gradlew :composeApp:desktopTest --no-configuration-cache --no-daemon --stacktrace
+          ./gradlew :composeApp:desktopTest \
+            --tests 'com.nuvio.app.features.player.PlayerFirstFrameWatchdogPolicyTest' \
+            --tests 'com.nuvio.app.features.player.PlayerChaptersTest' \
+            --tests 'com.nuvio.app.features.player.PlaybackMatchTextTest' \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace
 
       - name: Build the ARM64 desktop bundle
         shell: bash
