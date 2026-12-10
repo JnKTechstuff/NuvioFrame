@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <clocale>
 #include <cmath>
 #include <condition_variable>
@@ -1807,6 +1808,36 @@ void appendHardwareDiagnostic(const mpv_event_log_message *msg) {
     appendHardwareDiagnosticLine(msg->level, prefix, text);
 }
 
+std::string diagnosticProperty(mpv_handle *mpv, const char *name) {
+    char *value = nullptr;
+    if (mpv_get_property(mpv, name, MPV_FORMAT_STRING, &value) < 0 || !value) {
+        return "n/a";
+    }
+    std::string result = value;
+    mpv_free(value);
+    return result;
+}
+
+void appendPlaybackMetrics(mpv_handle *mpv) {
+    const std::string line =
+        "playback metrics: time=" + diagnosticProperty(mpv, "playback-time") +
+        " hwdec=" + diagnosticProperty(mpv, "hwdec-current") +
+        " vo=" + diagnosticProperty(mpv, "current-vo") +
+        " source=" + diagnosticProperty(mpv, "video-params/w") + "x" +
+                     diagnosticProperty(mpv, "video-params/h") + "@" +
+                     diagnosticProperty(mpv, "video-params/fps") + " " +
+                     diagnosticProperty(mpv, "video-params/pixelformat") +
+        " output-fps=" + diagnosticProperty(mpv, "estimated-vf-fps") +
+        " drops=" + diagnosticProperty(mpv, "frame-drop-count") +
+        " decoder-drops=" + diagnosticProperty(mpv, "decoder-frame-drop-count") +
+        " delayed=" + diagnosticProperty(mpv, "vo-delayed-frame-count") +
+        " avsync=" + diagnosticProperty(mpv, "avsync") +
+        " avsync-change=" + diagnosticProperty(mpv, "total-avsync-change") +
+        " cache-seconds=" + diagnosticProperty(mpv, "demuxer-cache-duration") +
+        " cache-paused=" + diagnosticProperty(mpv, "paused-for-cache");
+    appendHardwareDiagnosticLine("info", "nuvio-metrics", line);
+}
+
 void sendPlayerLog(JNIEnv *env, Player *player, const mpv_event_log_message *msg) {
     if (!env || !player->eventSink || !player->logMethod || !msg->text) return;
     jstring prefix = utf8ToJstringChecked(env, msg->prefix);
@@ -1831,8 +1862,14 @@ void sendPlayerEvent(JNIEnv *env, Player *player, const char *type, double value
 void runEventLoop(Player *player) {
     JNIEnv *env = nullptr;
     if (gVm && gVm->AttachCurrentThreadAsDaemon((void **)&env, nullptr) != JNI_OK) env = nullptr;
+    auto nextMetrics = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (player->running.load()) {
         mpv_event *event = mpv_wait_event(player->mpv, 0.05);
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= nextMetrics) {
+            appendPlaybackMetrics(player->mpv);
+            nextMetrics = now + std::chrono::seconds(2);
+        }
         if (!event || event->event_id == MPV_EVENT_NONE) continue;
         switch (event->event_id) {
             case MPV_EVENT_COMMAND_REPLY:
