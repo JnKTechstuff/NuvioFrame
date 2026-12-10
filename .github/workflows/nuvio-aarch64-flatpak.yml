@@ -12,9 +12,24 @@ on:
         required: false
         default: 0.1.42-aarch64
         type: string
+      publish_release:
+        description: Create or update a GitHub release and attach the Flatpak
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: Optional release tag, for example v0.1.52-steamframe
+        required: false
+        default: ""
+        type: string
+      release_name:
+        description: Optional release title
+        required: false
+        default: ""
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -173,3 +188,21 @@ jobs:
           path: Nuvio-SteamFrame-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.flatpak
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Flatpak release asset
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || format('v{0}', inputs.version || '0.1.42-aarch64-pr') }}
+          name: ${{ inputs.release_name || format('NuvioFrame {0} — Steam Frame', inputs.version || '0.1.42-aarch64-pr') }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            Steam Frame ARM64 Flatpak release.
+            
+            Install by copying the attached `.flatpak` file to Steam Frame, opening it with Discover, and choosing Install from local source.
+            
+            This release uses native Linux ARM64 packaging, Vulkan X11 rendering preference, and V4L2 M2M hardware decoding where supported.
+          files: Nuvio-SteamFrame-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.flatpak
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
