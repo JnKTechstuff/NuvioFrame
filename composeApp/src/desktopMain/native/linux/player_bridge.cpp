@@ -38,6 +38,7 @@
 #include <system_error>
 #include <cstdlib>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <sys/resource.h>
@@ -78,6 +79,22 @@ struct Player {
                              // (invisible on screen but still receives input)
     guint updateTimer = 0;    // 200ms: state push + input raise
     guint compositeTimer = 0; // fast: snapshot controls page -> mpv overlay
+    guint frameTickCallback = 0; // samples GTK frame and presentation timing
+    int64_t uiMetricsWindowStartUs = 0;
+    int64_t uiLastCompositeTickUs = 0;
+    uint64_t uiCompositeTickCount = 0;
+    uint64_t uiCompositeGapSumUs = 0, uiCompositeGapMaxUs = 0, uiCompositeGapOver50ms = 0;
+    uint64_t uiCompositeCallbackSumUs = 0, uiCompositeCallbackMaxUs = 0;
+    uint64_t uiCompositeOver16ms = 0;
+    int64_t uiLastFrameTimeUs = 0;
+    int64_t uiLastPresentedTimeUs = 0;
+    int64_t uiLastProcessedFrameCounter = 0;
+    uint64_t uiFrameCallbackCount = 0, uiFrameIntervalSumUs = 0, uiFrameIntervalMaxUs = 0;
+    uint64_t uiFrameJankEstimate = 0, uiFrameHistoryGaps = 0;
+    uint64_t uiCompletedFrameCount = 0, uiPresentFeedbackCount = 0;
+    uint64_t uiPresentIntervalSumUs = 0, uiPresentIntervalMaxUs = 0;
+    uint64_t uiPresentLatencyMaxUs = 0, uiPresentPredictionErrorMaxUs = 0;
+    uint64_t uiPresentUnavailableCount = 0, uiRefreshIntervalUs = 0;
     bool overlayActive = true;   // controls currently visible/interacting
     int fadeTicks = 0;           // extra composite ticks to render the fade-out
     bool overlayPushed = false;  // an overlay is currently set on mpv
@@ -925,10 +942,107 @@ void compositeOverlay(Player *player) {
 }
 
 // Fast timer: composite the controls over the video (cheap while hidden).
+void updateDiagnosticMax(uint64_t &target, uint64_t value) {
+    target = std::max(target, value);
+}
+
+void appendUiPacingMetrics(Player *player, int64_t nowUs);
+
+gboolean compositorFrameTick(GtkWidget *, GdkFrameClock *clock, gpointer data) {
+    auto *player = static_cast<Player *>(data);
+    if (!playerAlive(player)) return G_SOURCE_REMOVE;
+    if (!clock) return G_SOURCE_CONTINUE;
+
+    const gint64 frameTimeUs = gdk_frame_clock_get_frame_time(clock);
+    const gint64 frameCounter = gdk_frame_clock_get_frame_counter(clock);
+    uint64_t currentFrameIntervalUs = 0;
+    if (frameTimeUs > 0 && player->uiLastFrameTimeUs > 0 &&
+        frameTimeUs > player->uiLastFrameTimeUs) {
+        currentFrameIntervalUs = static_cast<uint64_t>(frameTimeUs - player->uiLastFrameTimeUs);
+        player->uiFrameCallbackCount++;
+        player->uiFrameIntervalSumUs += currentFrameIntervalUs;
+        updateDiagnosticMax(player->uiFrameIntervalMaxUs, currentFrameIntervalUs);
+    }
+    if (frameTimeUs > 0) player->uiLastFrameTimeUs = frameTimeUs;
+
+    GdkFrameTimings *current = gdk_frame_clock_get_current_timings(clock);
+    gint64 refreshUs = current ? gdk_frame_timings_get_refresh_interval(current) : 0;
+    if (refreshUs <= 0) {
+        gint64 predictedPresentationUs = 0;
+        gdk_frame_clock_get_refresh_info(clock, frameTimeUs, &refreshUs, &predictedPresentationUs);
+    }
+    if (refreshUs > 0) {
+        player->uiRefreshIntervalUs = static_cast<uint64_t>(refreshUs);
+        if (currentFrameIntervalUs > static_cast<uint64_t>(refreshUs * 3 / 2)) {
+            player->uiFrameJankEstimate++;
+        }
+    }
+
+    if (frameCounter > 0) {
+        const gint64 firstCounter = std::max<gint64>(
+            player->uiLastProcessedFrameCounter + 1, frameCounter - 6);
+        if (firstCounter > player->uiLastProcessedFrameCounter + 1) {
+            player->uiFrameHistoryGaps += static_cast<uint64_t>(
+                firstCounter - player->uiLastProcessedFrameCounter - 1);
+            player->uiLastProcessedFrameCounter = firstCounter - 1;
+        }
+        for (gint64 counter = firstCounter; counter < frameCounter; ++counter) {
+            GdkFrameTimings *timings = gdk_frame_clock_get_timings(clock, counter);
+            if (!timings || !gdk_frame_timings_get_complete(timings)) break;
+            player->uiLastProcessedFrameCounter = counter;
+            player->uiCompletedFrameCount++;
+            const gint64 presentedUs = gdk_frame_timings_get_presentation_time(timings);
+            if (presentedUs <= 0) {
+                player->uiPresentUnavailableCount++;
+                continue;
+            }
+            player->uiPresentFeedbackCount++;
+            const gint64 timingFrameUs = gdk_frame_timings_get_frame_time(timings);
+            if (timingFrameUs > 0) {
+                const uint64_t latencyUs = static_cast<uint64_t>(
+                    std::llabs(presentedUs - timingFrameUs));
+                updateDiagnosticMax(player->uiPresentLatencyMaxUs, latencyUs);
+            }
+            const gint64 predictedUs = gdk_frame_timings_get_predicted_presentation_time(timings);
+            if (predictedUs > 0) {
+                const uint64_t errorUs = static_cast<uint64_t>(
+                    std::llabs(presentedUs - predictedUs));
+                updateDiagnosticMax(player->uiPresentPredictionErrorMaxUs, errorUs);
+            }
+            if (player->uiLastPresentedTimeUs > 0 && presentedUs > player->uiLastPresentedTimeUs) {
+                const uint64_t intervalUs = static_cast<uint64_t>(presentedUs - player->uiLastPresentedTimeUs);
+                player->uiPresentIntervalSumUs += intervalUs;
+                updateDiagnosticMax(player->uiPresentIntervalMaxUs, intervalUs);
+                const gint64 intervalRefresh = gdk_frame_timings_get_refresh_interval(timings);
+                if (intervalRefresh > 0 && intervalUs > static_cast<uint64_t>(intervalRefresh * 3 / 2)) {
+                    player->uiFrameJankEstimate++;
+                }
+            }
+            player->uiLastPresentedTimeUs = presentedUs;
+        }
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 gboolean compositeTick(gpointer data) {
     auto *player = static_cast<Player *>(data);
     if (!playerAlive(player)) return G_SOURCE_REMOVE;
+    const int64_t startUs = g_get_monotonic_time();
+    if (player->uiLastCompositeTickUs > 0 && startUs > player->uiLastCompositeTickUs) {
+        const uint64_t gapUs = static_cast<uint64_t>(startUs - player->uiLastCompositeTickUs);
+        player->uiCompositeGapSumUs += gapUs;
+        updateDiagnosticMax(player->uiCompositeGapMaxUs, gapUs);
+        if (gapUs > 50000) player->uiCompositeGapOver50ms++;
+    }
+    player->uiLastCompositeTickUs = startUs;
     if (player->mpv && player->gtkWindow) compositeOverlay(player);
+    const int64_t endUs = g_get_monotonic_time();
+    const uint64_t durationUs = static_cast<uint64_t>(std::max<int64_t>(0, endUs - startUs));
+    player->uiCompositeTickCount++;
+    player->uiCompositeCallbackSumUs += durationUs;
+    updateDiagnosticMax(player->uiCompositeCallbackMaxUs, durationUs);
+    if (durationUs > 16000) player->uiCompositeOver16ms++;
+    appendUiPacingMetrics(player, endUs);
     return G_SOURCE_CONTINUE;
 }
 
@@ -1436,6 +1550,7 @@ gboolean createWebviewOnGtk(gpointer data) {
         XReparentWindow(dpy, gtkXid, s->hostXid, 0, 0);
     }
     gtk_widget_show_all(win);
+    player->frameTickCallback = gtk_widget_add_tick_callback(win, compositorFrameTick, player, nullptr);
     gdk_window_raise(gdkWin);
 
     // FEASIBILITY TEST: redirect the overlay window offscreen via the Composite
@@ -1777,6 +1892,8 @@ std::string redactDiagnosticText(const std::string &input) {
 }
 
 void appendHardwareDiagnosticLine(const char *level, const std::string &prefix, const std::string &text) {
+    static std::mutex diagnosticWriteMutex;
+    std::lock_guard<std::mutex> diagnosticLock(diagnosticWriteMutex);
     const char *dataDir = g_get_user_data_dir();
     if (!dataDir || !*dataDir) return;
     const std::filesystem::path dir = std::filesystem::path(dataDir) / "nuvio";
@@ -1900,25 +2017,115 @@ std::string thermalDiagnostics() {
     return std::to_string(hottestC) + " zone=" + hottestZone;
 }
 
+std::string gpuCounterPercent(const std::string &source,
+                             const std::string &busyText,
+                             const std::string &totalText) {
+    try {
+        const uint64_t busy = std::stoull(busyText);
+        const uint64_t total = std::stoull(totalText);
+        static std::mutex sampleMutex;
+        static std::string previousSource;
+        static uint64_t previousBusy = 0;
+        static uint64_t previousTotal = 0;
+        std::lock_guard<std::mutex> lock(sampleMutex);
+        std::string result = "warming";
+        if (source == previousSource && total > previousTotal && busy >= previousBusy) {
+            const uint64_t busyDelta = busy - previousBusy;
+            const uint64_t totalDelta = total - previousTotal;
+            if (totalDelta > 0) {
+                const double percent = std::min(100.0,
+                    static_cast<double>(busyDelta) * 100.0 / static_cast<double>(totalDelta));
+                result = std::to_string(percent);
+            }
+        }
+        previousSource = source;
+        previousBusy = busy;
+        previousTotal = total;
+        return result;
+    } catch (...) {
+        return "n/a";
+    }
+}
+
+bool parseDiagnosticCounterPair(const std::string &text, std::string &first, std::string &second) {
+    std::istringstream input(text);
+    std::string extra;
+    return static_cast<bool>(input >> first >> second) && !(input >> extra);
+}
+
 std::string gpuDiagnostics() {
-    std::string busy = readDiagnosticLine("/sys/class/kgsl/kgsl-3d0/gpubusy");
+    std::string busyPercent = "n/a";
+    std::string busySource = "unavailable";
+    std::string loadRaw = "n/a";
     std::string frequency = readDiagnosticLine("/sys/class/kgsl/kgsl-3d0/gpuclk");
-    const std::filesystem::path devfreqRoot("/sys/class/devfreq");
+
+    const std::string kgslBusy = readDiagnosticLine("/sys/class/kgsl/kgsl-3d0/gpubusy");
+    std::string firstCounter, secondCounter;
+    if (kgslBusy != "n/a" && parseDiagnosticCounterPair(kgslBusy, firstCounter, secondCounter)) {
+        busyPercent = gpuCounterPercent("kgsl-gpubusy", firstCounter, secondCounter);
+        busySource = "kgsl-gpubusy-counters";
+    } else if (kgslBusy != "n/a") {
+        loadRaw = kgslBusy;
+        busySource = "kgsl-gpubusy-raw";
+    }
+
+    const std::filesystem::path drmRoot("/sys/class/drm");
     std::error_code ec;
+    for (std::filesystem::directory_iterator it(drmRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.rfind("card", 0) != 0 ||
+            !std::all_of(name.begin() + 4, name.end(),
+                         [](unsigned char ch) { return std::isdigit(ch); })) continue;
+        const std::filesystem::path device = it->path() / "device";
+        for (const char *attribute : {"gpu_busy_percent", "busy_percent", "gpu_busy"}) {
+            const std::string value = readDiagnosticLine(device / attribute);
+            if (value != "n/a") {
+                busyPercent = value;
+                busySource = "drm-card-" + std::string(attribute);
+                break;
+            }
+        }
+        if (frequency == "n/a") frequency = readDiagnosticLine(device / "cur_freq");
+        if (busySource.rfind("drm-card-", 0) == 0) break;
+    }
+
+    const std::filesystem::path devfreqRoot("/sys/class/devfreq");
+    ec.clear();
     for (std::filesystem::directory_iterator it(devfreqRoot, ec), end; !ec && it != end; it.increment(ec)) {
         std::string name = it->path().filename().string();
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) {
             return static_cast<char>(std::tolower(ch));
         });
-        if (name.find("gpu") == std::string::npos && name.find("kgsl") == std::string::npos) continue;
-        if (busy == "n/a") {
-            busy = readDiagnosticLine(it->path() / "load");
-            if (busy == "n/a") busy = readDiagnosticLine(it->path() / "busy_time");
-        }
+        if (name.find("gpu") == std::string::npos && name.find("kgsl") == std::string::npos &&
+            name.find("adreno") == std::string::npos && name.find("3d") == std::string::npos) continue;
+
         if (frequency == "n/a") frequency = readDiagnosticLine(it->path() / "cur_freq");
-        break;
+        if (busyPercent == "n/a") {
+            const std::string load = readDiagnosticLine(it->path() / "load");
+            if (load != "n/a") {
+                loadRaw = load;
+                if (parseDiagnosticCounterPair(load, firstCounter, secondCounter)) {
+                    busyPercent = gpuCounterPercent("devfreq-load:" + name, firstCounter, secondCounter);
+                    busySource = "devfreq-load-counters";
+                }
+            }
+        }
+        if (busyPercent == "n/a") {
+            const std::string busyTime = readDiagnosticLine(it->path() / "busy_time");
+            const std::string totalTime = readDiagnosticLine(it->path() / "total_time");
+            if (busyTime != "n/a" && totalTime != "n/a") {
+                busyPercent = gpuCounterPercent("devfreq-time:" + name, busyTime, totalTime);
+                busySource = "devfreq-busy-total-delta";
+            }
+        }
+        if (busyPercent != "n/a") break;
     }
-    return "gpu-busy=" + busy + " gpu-frequency=" + frequency;
+
+    return "gpu-busy-percent=" + busyPercent +
+           " gpu-busy-source=" + busySource +
+           " gpu-load-raw=" + loadRaw +
+           " gpu-busy-probes=kgsl,drm-card,devfreq-load,devfreq-busy-total" +
+           " gpu-frequency=" + frequency;
 }
 
 std::string processUsageDiagnostics() {
@@ -1987,7 +2194,7 @@ void appendPlaybackMetrics(mpv_handle *mpv) {
     });
 
     const std::string line =
-        "playback metrics: time=" + diagnosticProperty(mpv, "playback-time") +
+        "playback metrics: sample-window-ms=250 time=" + diagnosticProperty(mpv, "playback-time") +
         " hwdec=" + diagnosticProperty(mpv, "hwdec-current") +
         " hwdec-interop=" + diagnosticProperty(mpv, "hwdec-interop") +
         " hwdec-option=" + diagnosticProperty(mpv, "hwdec") +
@@ -2026,6 +2233,59 @@ void appendPlaybackMetrics(mpv_handle *mpv) {
     appendHardwareDiagnosticLine("info", "nuvio-metrics", line);
 }
 
+void appendUiPacingMetrics(Player *player, int64_t nowUs) {
+    if (!player) return;
+    if (player->uiMetricsWindowStartUs == 0) player->uiMetricsWindowStartUs = nowUs;
+    const uint64_t elapsedUs = static_cast<uint64_t>(
+        std::max<int64_t>(1, nowUs - player->uiMetricsWindowStartUs));
+    if (elapsedUs < 250000) return;
+
+    auto ms = [](uint64_t microseconds) { return static_cast<double>(microseconds) / 1000.0; };
+    std::ostringstream line;
+    line.setf(std::ios::fixed);
+    line.precision(2);
+    line << "window-ms=" << ms(elapsedUs)
+         << " overlay-ticks=" << player->uiCompositeTickCount
+         << " overlay-tick-gap-avg-ms="
+         << (player->uiCompositeTickCount ? ms(player->uiCompositeGapSumUs) / player->uiCompositeTickCount : 0.0)
+         << " overlay-tick-gap-max-ms=" << ms(player->uiCompositeGapMaxUs)
+         << " overlay-tick-gap-over-50ms=" << player->uiCompositeGapOver50ms
+         << " overlay-callback-avg-ms="
+         << (player->uiCompositeTickCount ? ms(player->uiCompositeCallbackSumUs) / player->uiCompositeTickCount : 0.0)
+         << " overlay-callback-max-ms=" << ms(player->uiCompositeCallbackMaxUs)
+         << " overlay-callback-over-16ms=" << player->uiCompositeOver16ms
+         << " gdk-frame-clock=gtk-controls-overlay"
+         << " gdk-frame-ticks=" << player->uiFrameCallbackCount
+         << " gdk-frame-interval-avg-ms="
+         << (player->uiFrameCallbackCount ? ms(player->uiFrameIntervalSumUs) / player->uiFrameCallbackCount : 0.0)
+         << " gdk-frame-interval-max-ms=" << ms(player->uiFrameIntervalMaxUs)
+         << " gdk-frame-jank-estimate=" << player->uiFrameJankEstimate
+         << " gdk-frame-history-gaps=" << player->uiFrameHistoryGaps
+         << " gdk-refresh-interval-ms=" << ms(player->uiRefreshIntervalUs)
+         << " gdk-completed-frames=" << player->uiCompletedFrameCount
+         << " gdk-presentation-feedback=" << player->uiPresentFeedbackCount
+         << " gdk-presentation-unavailable=" << player->uiPresentUnavailableCount
+         << " gdk-present-interval-avg-ms="
+         << (player->uiPresentFeedbackCount > 1
+                 ? ms(player->uiPresentIntervalSumUs) / (player->uiPresentFeedbackCount - 1) : 0.0)
+         << " gdk-present-interval-max-ms=" << ms(player->uiPresentIntervalMaxUs)
+         << " gdk-present-latency-max-ms=" << ms(player->uiPresentLatencyMaxUs)
+         << " gdk-prediction-error-max-ms=" << ms(player->uiPresentPredictionErrorMaxUs);
+    appendHardwareDiagnosticLine("info", "nuvio-ui-metrics", line.str());
+
+    player->uiMetricsWindowStartUs = nowUs;
+    player->uiCompositeTickCount = 0;
+    player->uiCompositeGapSumUs = player->uiCompositeGapMaxUs = player->uiCompositeGapOver50ms = 0;
+    player->uiCompositeCallbackSumUs = player->uiCompositeCallbackMaxUs = 0;
+    player->uiCompositeOver16ms = 0;
+    player->uiFrameCallbackCount = player->uiFrameIntervalSumUs = player->uiFrameIntervalMaxUs = 0;
+    player->uiFrameJankEstimate = player->uiFrameHistoryGaps = 0;
+    player->uiCompletedFrameCount = player->uiPresentFeedbackCount = 0;
+    player->uiPresentIntervalSumUs = player->uiPresentIntervalMaxUs = 0;
+    player->uiPresentLatencyMaxUs = player->uiPresentPredictionErrorMaxUs = 0;
+    player->uiPresentUnavailableCount = 0;
+}
+
 void sendPlayerLog(JNIEnv *env, Player *player, const mpv_event_log_message *msg) {
     if (!env || !player->eventSink || !player->logMethod || !msg->text) return;
     jstring prefix = utf8ToJstringChecked(env, msg->prefix);
@@ -2050,13 +2310,13 @@ void sendPlayerEvent(JNIEnv *env, Player *player, const char *type, double value
 void runEventLoop(Player *player) {
     JNIEnv *env = nullptr;
     if (gVm && gVm->AttachCurrentThreadAsDaemon((void **)&env, nullptr) != JNI_OK) env = nullptr;
-    auto nextMetrics = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    auto nextMetrics = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
     while (player->running.load()) {
         mpv_event *event = mpv_wait_event(player->mpv, 0.05);
         const auto now = std::chrono::steady_clock::now();
         if (now >= nextMetrics) {
             appendPlaybackMetrics(player->mpv);
-            nextMetrics = now + std::chrono::seconds(2);
+            nextMetrics = now + std::chrono::milliseconds(250);
         }
         if (!event || event->event_id == MPV_EVENT_NONE) continue;
         switch (event->event_id) {
