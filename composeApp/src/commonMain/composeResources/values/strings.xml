@@ -2646,10 +2646,8 @@
     <string name="stream_info_section_video">VIDEO</string>
     <string name="stream_info_section_audio">AUDIO</string>
     <string name="stream_info_section_subtitle">SUBTITLE</string>
-    <string name="stream_info_codec">Codec</string>
     <string name="stream_info_decoder">Decoder</string>
-    <string name="stream_info_projection">Projection</string>
-    <string name="stream_info_stereo">Stereo</string>
+    <string name="stream_info_codec">Codec</string>
     <string name="stream_info_resolution">Resolution</string>
     <string name="stream_info_frame_rate">Frame Rate</string>
     <string name="stream_info_bitrate">Bitrate</string>
