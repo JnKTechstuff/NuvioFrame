@@ -6,18 +6,18 @@ package com.nuvio.app.features.player
  * This is intentionally platform-neutral. The desktop/OpenXR renderer will consume this model;
  * Android playback stays on its existing path and does not gain an Android-TV player dependency.
  */
-enum class VrProjection {
-    EQUIRECTANGULAR_180,
-    EQUIRECTANGULAR_360,
-    FISHEYE,
+enum class VrProjection(val label: String) {
+    EQUIRECTANGULAR_180("VR180"),
+    EQUIRECTANGULAR_360("VR360"),
+    FISHEYE("Fisheye"),
 }
 
-enum class VrStereo {
-    MONO,
-    SIDE_BY_SIDE,
-    SIDE_BY_SIDE_REVERSED,
-    TOP_BOTTOM,
-    TOP_BOTTOM_REVERSED,
+enum class VrStereo(val label: String) {
+    MONO("Mono"),
+    SIDE_BY_SIDE("Side-by-side"),
+    SIDE_BY_SIDE_REVERSED("Side-by-side (reversed)"),
+    TOP_BOTTOM("Top-bottom"),
+    TOP_BOTTOM_REVERSED("Top-bottom (reversed)"),
 }
 
 data class VrVideoLayout(
