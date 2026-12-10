@@ -47,6 +47,18 @@ modules:
   - name: nuvio
     buildsystem: simple
     modules:
+      - name: ffmpeg-steamframe-p010
+        buildsystem: simple
+        build-commands:
+          - ./configure --prefix=/app --libdir=/app/lib --enable-shared --disable-static --disable-programs --disable-doc --enable-v4l2-m2m
+          - make -j${FLATPAK_BUILDER_N_JOBS:-4}
+          - make install
+        sources:
+          - type: git
+            url: https://github.com/FFmpeg/FFmpeg.git
+            tag: n7.1.3
+          - type: patch
+            path: patches/ffmpeg-v4l2-p010.patch
       - name: libmpv
         cleanup:
           - /include
