@@ -26,7 +26,7 @@ internal fun mpvMediaInfo(property: (String) -> String?): PlayerMediaInfo {
         videoHeight = videoHeight,
         videoFrameRate = property("container-fps")?.toFloatOrNull()?.takeIf { it > 0f },
         videoBitrate = property("video-bitrate")?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 },
-        videoDecoder = property("hwdec-current")?.let(::mpvDecoderLabel),
+        videoDecoder = mpvDecoderDiagnostics(property),
         vrLayout = detectVrVideoLayout(videoLabel, videoWidth, videoHeight),
         audioCodec = property("current-tracks/audio/codec")?.let(::mpvCodecLabel),
         audioChannels = property("audio-params/channel-count")?.toIntOrNull()?.takeIf { it > 0 },
@@ -41,6 +41,16 @@ internal fun mpvMediaInfo(property: (String) -> String?): PlayerMediaInfo {
         },
         bitDepth = property("video-params/pixelformat")?.let(::mpvBitDepth),
     )
+}
+
+private fun mpvDecoderDiagnostics(property: (String) -> String?): String? {
+    val parts = buildList {
+        property("hwdec-current")?.let(::mpvDecoderLabel)?.let(::add)
+        property("current-vo")?.takeIf(String::isNotBlank)?.let { add("VO=$it") }
+        property("current-gpu-context")?.takeIf(String::isNotBlank)?.let { add("GPU=$it") }
+        property("hwdec-interop")?.takeIf(String::isNotBlank)?.let { add("Interop=$it") }
+    }
+    return parts.takeIf(List<String>::isNotEmpty)?.joinToString(" · ")
 }
 
 private fun mpvDecoderLabel(decoder: String): String? = when (val value = decoder.trim().lowercase()) {
