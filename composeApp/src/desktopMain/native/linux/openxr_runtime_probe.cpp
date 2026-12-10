@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+#include <vulkan/vulkan.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -57,6 +58,159 @@ const char *blendModeName(XrEnvironmentBlendMode mode) {
     }
 }
 
+
+std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
+    PFN_xrGetVulkanGraphicsRequirements2KHR getRequirements = nullptr;
+    PFN_xrCreateVulkanInstanceKHR createVulkanInstance = nullptr;
+    PFN_xrGetVulkanGraphicsDevice2KHR getVulkanGraphicsDevice = nullptr;
+    PFN_xrCreateVulkanDeviceKHR createVulkanDevice = nullptr;
+
+    auto getFunction = [&](const char *name, PFN_xrVoidFunction *target) {
+        return xrGetInstanceProcAddr(instance, name, target);
+    };
+    XrResult result = getFunction(
+        "xrGetVulkanGraphicsRequirements2KHR",
+        reinterpret_cast<PFN_xrVoidFunction *>(&getRequirements));
+    if (XR_FAILED(result) || getRequirements == nullptr) {
+        return "unavailable:get-vulkan-requirements-function";
+    }
+    result = getFunction(
+        "xrCreateVulkanInstanceKHR",
+        reinterpret_cast<PFN_xrVoidFunction *>(&createVulkanInstance));
+    if (XR_FAILED(result) || createVulkanInstance == nullptr) {
+        return "unavailable:create-vulkan-instance-function";
+    }
+    result = getFunction(
+        "xrGetVulkanGraphicsDevice2KHR",
+        reinterpret_cast<PFN_xrVoidFunction *>(&getVulkanGraphicsDevice));
+    if (XR_FAILED(result) || getVulkanGraphicsDevice == nullptr) {
+        return "unavailable:get-vulkan-device-function";
+    }
+    result = getFunction(
+        "xrCreateVulkanDeviceKHR",
+        reinterpret_cast<PFN_xrVoidFunction *>(&createVulkanDevice));
+    if (XR_FAILED(result) || createVulkanDevice == nullptr) {
+        return "unavailable:create-vulkan-device-function";
+    }
+
+    XrVulkanGraphicsRequirements2KHR requirements{
+        XR_TYPE_VULKAN_GRAPHICS_REQUIREMENTS2_KHR};
+    result = getRequirements(instance, systemId, &requirements);
+    if (XR_FAILED(result)) {
+        return "unavailable:vulkan-requirements=" + resultName(instance, result);
+    }
+
+    VkApplicationInfo applicationInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    applicationInfo.pApplicationName = "NuvioFrame OpenXR Session Probe";
+    applicationInfo.applicationVersion = 1;
+    applicationInfo.pEngineName = "NuvioFrame";
+    applicationInfo.engineVersion = 1;
+    applicationInfo.apiVersion = requirements.minApiVersionSupported;
+
+    const char *instanceExtensions[] = {};
+    VkInstanceCreateInfo vulkanInstanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    vulkanInstanceInfo.pApplicationInfo = &applicationInfo;
+    vulkanInstanceInfo.enabledExtensionCount = 0;
+    vulkanInstanceInfo.ppEnabledExtensionNames = instanceExtensions;
+
+    XrVulkanInstanceCreateInfoKHR xrVulkanInstanceInfo{
+        XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
+    xrVulkanInstanceInfo.systemId = systemId;
+    xrVulkanInstanceInfo.pfnGetInstanceProcAddr = vkGetInstanceProcAddr;
+    xrVulkanInstanceInfo.vulkanCreateInfo = &vulkanInstanceInfo;
+    xrVulkanInstanceInfo.vulkanAllocator = nullptr;
+
+    VkInstance vulkanInstance = VK_NULL_HANDLE;
+    VkResult vulkanResult = VK_SUCCESS;
+    result = createVulkanInstance(
+        instance, &xrVulkanInstanceInfo, &vulkanResult, &vulkanInstance);
+    if (XR_FAILED(result) || vulkanResult != VK_SUCCESS || vulkanInstance == VK_NULL_HANDLE) {
+        return "unavailable:create-vulkan-instance=" + resultName(instance, result) +
+               ";vk-result=" + std::to_string(static_cast<int>(vulkanResult));
+    }
+
+    XrVulkanGraphicsDeviceGetInfoKHR deviceInfo{
+        XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR};
+    deviceInfo.systemId = systemId;
+    deviceInfo.vulkanInstance = vulkanInstance;
+    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    result = getVulkanGraphicsDevice(instance, &deviceInfo, &physicalDevice);
+    if (XR_FAILED(result) || physicalDevice == VK_NULL_HANDLE) {
+        vkDestroyInstance(vulkanInstance, nullptr);
+        return "unavailable:get-vulkan-graphics-device=" + resultName(instance, result);
+    }
+
+    uint32_t queueFamilyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(
+        physicalDevice, &queueFamilyCount, queueFamilies.data());
+    uint32_t queueFamilyIndex = UINT32_MAX;
+    for (uint32_t i = 0; i < queueFamilyCount; ++i) {
+        if ((queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 &&
+            queueFamilies[i].queueCount > 0) {
+            queueFamilyIndex = i;
+            break;
+        }
+    }
+    if (queueFamilyIndex == UINT32_MAX) {
+        vkDestroyInstance(vulkanInstance, nullptr);
+        return "unavailable:no-vulkan-graphics-queue";
+    }
+
+    const float queuePriority = 1.0f;
+    VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queueInfo.queueFamilyIndex = queueFamilyIndex;
+    queueInfo.queueCount = 1;
+    queueInfo.pQueuePriorities = &queuePriority;
+    VkPhysicalDeviceFeatures features{};
+    VkDeviceCreateInfo deviceCreateInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    deviceCreateInfo.queueCreateInfoCount = 1;
+    deviceCreateInfo.pQueueCreateInfos = &queueInfo;
+    deviceCreateInfo.pEnabledFeatures = &features;
+
+    XrVulkanDeviceCreateInfoKHR xrVulkanDeviceInfo{
+        XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR};
+    xrVulkanDeviceInfo.systemId = systemId;
+    xrVulkanDeviceInfo.pfnGetInstanceProcAddr = vkGetInstanceProcAddr;
+    xrVulkanDeviceInfo.vulkanPhysicalDevice = physicalDevice;
+    xrVulkanDeviceInfo.vulkanCreateInfo = &deviceCreateInfo;
+    xrVulkanDeviceInfo.vulkanAllocator = nullptr;
+
+    VkDevice vulkanDevice = VK_NULL_HANDLE;
+    vulkanResult = VK_SUCCESS;
+    result = createVulkanDevice(
+        instance, &xrVulkanDeviceInfo, &vulkanResult, &vulkanDevice);
+    if (XR_FAILED(result) || vulkanResult != VK_SUCCESS || vulkanDevice == VK_NULL_HANDLE) {
+        vkDestroyInstance(vulkanInstance, nullptr);
+        return "unavailable:create-vulkan-device=" + resultName(instance, result) +
+               ";vk-result=" + std::to_string(static_cast<int>(vulkanResult));
+    }
+
+    XrGraphicsBindingVulkan2KHR binding{XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR};
+    binding.instance = vulkanInstance;
+    binding.physicalDevice = physicalDevice;
+    binding.device = vulkanDevice;
+    binding.queueFamilyIndex = queueFamilyIndex;
+    binding.queueIndex = 0;
+
+    XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO};
+    sessionInfo.next = &binding;
+    sessionInfo.systemId = systemId;
+    XrSession session = XR_NULL_HANDLE;
+    result = xrCreateSession(instance, &sessionInfo, &session);
+    if (XR_FAILED(result)) {
+        vkDestroyDevice(vulkanDevice, nullptr);
+        vkDestroyInstance(vulkanInstance, nullptr);
+        return "unavailable:create-session=" + resultName(instance, result);
+    }
+
+    xrDestroySession(session);
+    vkDestroyDevice(vulkanDevice, nullptr);
+    vkDestroyInstance(vulkanInstance, nullptr);
+    return "available";
+}
+
 std::string runtimeStatus() {
     uint32_t extensionCount = 0;
     XrResult result = xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionCount, nullptr);
@@ -84,6 +238,12 @@ std::string runtimeStatus() {
     std::strncpy(createInfo.applicationInfo.engineName, "Nuvio Native Linux", XR_MAX_ENGINE_NAME_SIZE - 1);
     createInfo.applicationInfo.engineVersion = 1;
     createInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+
+    const char *enabledExtensions[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    if (hasVulkanEnable2) {
+        createInfo.enabledExtensionCount = 1;
+        createInfo.enabledExtensionNames = enabledExtensions;
+    }
 
     result = xrCreateInstance(&createInfo, &instance);
     if (XR_FAILED(result)) return failure(XR_NULL_HANDLE, "create-instance", result);
@@ -166,6 +326,12 @@ std::string runtimeStatus() {
         }
     } else {
         details << ";blend-mode-enumeration-result=" << resultName(instance, result);
+    }
+
+    if (std::getenv("NUVIO_OPENXR_SESSION_PROBE") != nullptr && hasVulkanEnable2) {
+        details << ";session-probe=" << sessionProbe(instance, systemId);
+    } else {
+        details << ";session-probe=disabled";
     }
 
     appendDiagnostic("status=available scope=runtime-system;" + details.str().substr(std::string("available:").size()));
