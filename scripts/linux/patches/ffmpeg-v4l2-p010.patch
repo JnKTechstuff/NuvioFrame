@@ -1,5 +1,5 @@
 diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
-index 23474ee..3bfee28 100644
+index 23474ee..caad0c5 100644
 --- a/libavcodec/v4l2_buffers.c
 +++ b/libavcodec/v4l2_buffers.c
 @@ -21,6 +21,7 @@
@@ -33,7 +33,46 @@ index 23474ee..3bfee28 100644
          frame->decode_error_flags |= FF_DECODE_ERROR_INVALID_BITSTREAM;
      }
  
-@@ -505,8 +513,13 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
+@@ -476,8 +484,38 @@ int ff_v4l2_buffer_buf_to_avpkt(AVPacket *pkt, V4L2Buffer *avbuf)
+ 
+ int ff_v4l2_buffer_avpkt_to_buf(const AVPacket *pkt, V4L2Buffer *out)
+ {
++    static unsigned int packet_count;
++    unsigned int nal_types[4] = { 0 };
++    unsigned int nal_count = 0;
++    int i;
+     int ret;
+ 
++    packet_count++;
++    for (i = 0; i + 4 < pkt->size && nal_count < 4; i++) {
++        int prefix = pkt->data[i] == 0 && pkt->data[i + 1] == 0 &&
++                     pkt->data[i + 2] == 1 ? 3 :
++                     pkt->data[i] == 0 && pkt->data[i + 1] == 0 &&
++                     pkt->data[i + 2] == 0 && pkt->data[i + 3] == 1 ? 4 : 0;
++        if (prefix) {
++            nal_types[nal_count++] = (pkt->data[i + prefix] >> 1) & 0x3f;
++            i += prefix;
++        }
++    }
++    if (packet_count <= 180 || packet_count % 60 == 0 ||
++        pkt->size > out->plane_info[0].length)
++        av_log(logger(out), AV_LOG_WARNING,
++               "STEAMFRAME_DIAG packet n=%u size=%d capacity=%zu pts=%" PRId64
++               " dts=%" PRId64 " key=%d nal-count=%u nal-types=%u,%u,%u,%u\n",
++               packet_count, pkt->size, out->plane_info[0].length,
++               pkt->pts, pkt->dts, !!(pkt->flags & AV_PKT_FLAG_KEY),
++               nal_count, nal_types[0], nal_types[1], nal_types[2], nal_types[3]);
++    if (pkt->size > out->plane_info[0].length) {
++        av_log(logger(out), AV_LOG_ERROR,
++               "STEAMFRAME_DIAG oversized input packet would be truncated size=%d capacity=%zu\n",
++               pkt->size, out->plane_info[0].length);
++        return AVERROR(ENOSPC);
++    }
++
+     ret = v4l2_bufref_to_buf(out, 0, pkt->data, pkt->size, 0);
+     if (ret)
+         return ret;
+@@ -505,8 +543,13 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
      }
  
      ret = ioctl(buf_to_m2mctx(avbuf)->fd, VIDIOC_QUERYBUF, &avbuf->buf);
@@ -49,9 +88,29 @@ index 23474ee..3bfee28 100644
  
      if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
          avbuf->num_planes = 0;
-@@ -564,8 +577,14 @@ int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf)
+@@ -559,13 +602,34 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
+ 
+ int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf)
+ {
++    static unsigned int output_qbuf_count;
++    static unsigned int capture_qbuf_count;
++    unsigned int *count = V4L2_TYPE_IS_OUTPUT(avbuf->buf.type) ?
++                          &output_qbuf_count : &capture_qbuf_count;
+     int ret;
+ 
      avbuf->buf.flags = avbuf->flags;
  
++    ++*count;
++    if (*count <= 180 || *count % 60 == 0)
++        av_log(logger(avbuf), AV_LOG_WARNING,
++               "STEAMFRAME_DIAG qbuf queue=%s n=%u index=%u bytesused=%u capacity=%zu flags=0x%x pts-sec=%ld pts-usec=%ld\n",
++               avbuf->context->name, *count, avbuf->buf.index,
++               V4L2_TYPE_IS_MULTIPLANAR(avbuf->buf.type) ?
++                   avbuf->buf.m.planes[0].bytesused : avbuf->buf.bytesused,
++               avbuf->plane_info[0].length, avbuf->buf.flags,
++               (long)avbuf->buf.timestamp.tv_sec,
++               (long)avbuf->buf.timestamp.tv_usec);
++
      ret = ioctl(buf_to_m2mctx(avbuf)->fd, VIDIOC_QBUF, &avbuf->buf);
 -    if (ret < 0)
 -        return AVERROR(errno);
@@ -67,7 +126,7 @@ index 23474ee..3bfee28 100644
      avbuf->status = V4L2BUF_IN_DRIVER;
  
 diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
-index be1df37..5527a84 100644
+index be1df37..a87eefb 100644
 --- a/libavcodec/v4l2_context.c
 +++ b/libavcodec/v4l2_context.c
 @@ -178,6 +178,7 @@ static int v4l2_handle_event(V4L2Context *ctx)
@@ -78,16 +137,19 @@ index be1df37..5527a84 100644
      struct v4l2_event evt = { 0 };
      int ret;
  
-@@ -192,6 +193,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -192,6 +193,11 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return 0;
      }
  
-+    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG v4l2 event type=%u\n", evt.type);
++    av_log(logger(ctx), AV_LOG_WARNING,
++           "STEAMFRAME_DIAG v4l2 event type=%u sequence=%u pending=%u changes=0x%x\n",
++           evt.type, evt.sequence, evt.pending,
++           evt.type == V4L2_EVENT_SOURCE_CHANGE ? evt.u.src_change.changes : 0);
 +
      if (evt.type != V4L2_EVENT_SOURCE_CHANGE)
          return 0;
  
-@@ -201,7 +204,32 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -201,7 +207,32 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return 0;
      }
  
@@ -121,7 +183,7 @@ index be1df37..5527a84 100644
          s->capture.height = v4l2_get_height(&cap_fmt);
          s->capture.width = v4l2_get_width(&cap_fmt);
          s->capture.sample_aspect_ratio = v4l2_get_sar(&s->capture);
-@@ -212,6 +240,9 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -212,6 +243,9 @@ static int v4l2_handle_event(V4L2Context *ctx)
  
      s->reinit = 1;
  
@@ -131,7 +193,7 @@ index be1df37..5527a84 100644
      if (s->avctx)
          ret = ff_set_dimensions(s->avctx, s->capture.width, s->capture.height);
      if (ret < 0)
-@@ -223,6 +254,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -223,6 +257,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return AVERROR(EINVAL);
      }
  
@@ -140,7 +202,7 @@ index be1df37..5527a84 100644
      /* reinit executed */
      return 1;
  }
-@@ -324,27 +357,8 @@ start:
+@@ -324,27 +360,8 @@ start:
          return NULL;
      }
  
@@ -170,7 +232,7 @@ index be1df37..5527a84 100644
      if (pfd.revents & POLLPRI) {
          ret = v4l2_handle_event(ctx);
          if (ret < 0) {
-@@ -360,6 +374,21 @@ start:
+@@ -360,6 +377,21 @@ start:
          }
      }
  
@@ -192,7 +254,31 @@ index be1df37..5527a84 100644
      /* 2. dequeue the buffer */
      if (pfd.revents & (POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM)) {
  
-@@ -484,6 +513,10 @@ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfm
+@@ -396,6 +428,23 @@ dequeue:
+             return NULL;
+         }
+ 
++        {
++            static unsigned int output_dq_count;
++            static unsigned int capture_dq_count;
++            unsigned int *count = V4L2_TYPE_IS_OUTPUT(ctx->type) ?
++                                  &output_dq_count : &capture_dq_count;
++            unsigned int bytesused = V4L2_TYPE_IS_MULTIPLANAR(buf.type) ?
++                                     buf.m.planes[0].bytesused : buf.bytesused;
++            ++*count;
++            if (*count <= 180 || *count % 60 == 0 ||
++                (buf.flags & V4L2_BUF_FLAG_ERROR && *count <= 600))
++                av_log(logger(ctx), AV_LOG_WARNING,
++                       "STEAMFRAME_DIAG dqbuf queue=%s n=%u index=%u sequence=%u bytesused=%u flags=0x%x pts-sec=%ld pts-usec=%ld\n",
++                       ctx->name, *count, buf.index, buf.sequence, bytesused,
++                       buf.flags, (long)buf.timestamp.tv_sec,
++                       (long)buf.timestamp.tv_usec);
++        }
++
+         if (ctx_to_m2mctx(ctx)->draining && !V4L2_TYPE_IS_OUTPUT(ctx->type)) {
+             int bytesused = V4L2_TYPE_IS_MULTIPLANAR(buf.type) ?
+                             buf.m.planes[0].bytesused : buf.bytesused;
+@@ -484,6 +533,10 @@ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfm
      ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_TRY_FMT, fmt);
      if (ret)
          return AVERROR(EINVAL);
@@ -203,7 +289,7 @@ index be1df37..5527a84 100644
  
      return 0;
  }
-@@ -499,8 +532,10 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
+@@ -499,8 +552,10 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
  
      if (pixfmt != AV_PIX_FMT_NONE) {
          ret = v4l2_try_raw_format(ctx, pixfmt);
@@ -215,17 +301,28 @@ index be1df37..5527a84 100644
      }
  
      for (;;) {
-@@ -693,7 +728,18 @@ int ff_v4l2_context_get_format(V4L2Context* ctx, int probe)
+@@ -566,6 +621,10 @@ int ff_v4l2_context_set_status(V4L2Context* ctx, uint32_t cmd)
+     int ret;
+ 
+     ret = ioctl(ctx_to_m2mctx(ctx)->fd, cmd, &type);
++    av_log(logger(ctx), AV_LOG_WARNING,
++           "STEAMFRAME_DIAG stream queue=%s command=%s result=%d errno=%d buffers=%d\n",
++           ctx->name, cmd == VIDIOC_STREAMON ? "on" : "off", ret,
++           ret < 0 ? errno : 0, ctx->num_buffers);
+     if (ret < 0)
+         return AVERROR(errno);
+ 
+@@ -693,7 +752,18 @@ int ff_v4l2_context_get_format(V4L2Context* ctx, int probe)
  
  int ff_v4l2_context_set_format(V4L2Context* ctx)
  {
 -    return ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_S_FMT, &ctx->format);
 +    int ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_S_FMT, &ctx->format);
 +
-+    if (!ret && ctx->av_codec_id == AV_CODEC_ID_RAWVIDEO &&
-+        V4L2_TYPE_IS_MULTIPLANAR(ctx->type))
++    if (!ret && V4L2_TYPE_IS_MULTIPLANAR(ctx->type))
 +        av_log(logger(ctx), AV_LOG_WARNING,
-+               "STEAMFRAME_DIAG capture S_FMT fourcc=%s size=%ux%u image=%u stride=%u planes=%u\n",
++               "STEAMFRAME_DIAG %s S_FMT fourcc=%s size=%ux%u image=%u stride=%u planes=%u\n",
++               ctx->name,
 +               av_fourcc2str(ctx->format.fmt.pix_mp.pixelformat),
 +               ctx->format.fmt.pix_mp.width, ctx->format.fmt.pix_mp.height,
 +               ctx->format.fmt.pix_mp.plane_fmt[0].sizeimage,
@@ -235,7 +332,7 @@ index be1df37..5527a84 100644
  }
  
  void ff_v4l2_context_release(V4L2Context* ctx)
-@@ -729,6 +775,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -729,6 +799,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      req.count = ctx->num_buffers;
      req.memory = V4L2_MEMORY_MMAP;
      req.type = ctx->type;
@@ -244,7 +341,7 @@ index be1df37..5527a84 100644
      ret = ioctl(s->fd, VIDIOC_REQBUFS, &req);
      if (ret < 0) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_REQBUFS failed: %s\n", ctx->name, strerror(errno));
-@@ -736,6 +784,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -736,6 +808,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      }
  
      ctx->num_buffers = req.count;
@@ -252,7 +349,7 @@ index be1df37..5527a84 100644
      ctx->buffers = av_mallocz(ctx->num_buffers * sizeof(V4L2Buffer));
      if (!ctx->buffers) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s malloc enomem\n", ctx->name);
-@@ -746,9 +795,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -746,9 +819,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
          ctx->buffers[i].context = ctx;
          ret = ff_v4l2_buffer_initialize(&ctx->buffers[i], i);
          if (ret < 0) {
@@ -278,19 +375,6 @@ index 6df47e3..8a478f0 100644
      { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(MJPEG) },
      { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(JPEG) },
  #ifdef V4L2_PIX_FMT_SRGGB8
-diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
-index 4ba33dc..b02a0a7 100644
---- a/libavcodec/v4l2_m2m.h
-+++ b/libavcodec/v4l2_m2m.h
-@@ -53,6 +53,8 @@ typedef struct V4L2m2mContext {
-     sem_t refsync;
-     atomic_uint refcount;
-     int reinit;
-+    int wait_for_source_change;
-+    int source_change_seen;
- 
-     /* null frame/packet received */
-     int draining;
 diff --git a/libavcodec/v4l2_m2m.c b/libavcodec/v4l2_m2m.c
 index 15415cf..ab0620d 100644
 --- a/libavcodec/v4l2_m2m.c
@@ -322,8 +406,21 @@ index 15415cf..ab0620d 100644
      av_log(log_ctx, probe ? AV_LOG_DEBUG : AV_LOG_INFO,
                       "driver '%s' on card '%s' in %s mode\n", cap.driver, cap.card,
                       v4l2_mplane_video(&cap) ? "mplane" :
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index 4ba33dc..b02a0a7 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -53,6 +53,8 @@ typedef struct V4L2m2mContext {
+     sem_t refsync;
+     atomic_uint refcount;
+     int reinit;
++    int wait_for_source_change;
++    int source_change_seen;
+ 
+     /* null frame/packet received */
+     int draining;
 diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
-index aa2d759..63bb503 100644
+index aa2d759..370fb8a 100644
 --- a/libavcodec/v4l2_m2m_dec.c
 +++ b/libavcodec/v4l2_m2m_dec.c
 @@ -54,6 +54,11 @@ static int v4l2_try_start(AVCodecContext *avctx)
@@ -338,3 +435,22 @@ index aa2d759..63bb503 100644
      /* 2. get the capture format */
      capture->format.type = capture->type;
      ret = ioctl(s->fd, VIDIOC_G_FMT, &capture->format);
+@@ -185,6 +190,18 @@ static av_cold int v4l2_decode_init(AVCodecContext *avctx)
+     V4L2m2mPriv *priv = avctx->priv_data;
+     int ret;
+ 
++    av_log(avctx, AV_LOG_WARNING,
++           "STEAMFRAME_DIAG codec-init codec=%s profile=%d level=%d coded=%dx%d visible=%dx%d pixfmt=%d bits=%d extradata=%d extradata-kind=%s timebase=%d/%d color-range=%d colorspace=%d primaries=%d transfer=%d\n",
++           avcodec_get_name(avctx->codec_id), avctx->profile, avctx->level,
++           avctx->coded_width, avctx->coded_height, avctx->width, avctx->height,
++           avctx->pix_fmt, avctx->bits_per_raw_sample, avctx->extradata_size,
++           avctx->extradata_size > 3 && avctx->extradata[0] == 0 &&
++           avctx->extradata[1] == 0 && avctx->extradata[2] == 1 ? "annexb" :
++           avctx->extradata_size > 0 && avctx->extradata[0] == 1 ? "hvcc-or-avcc" : "other-or-none",
++           avctx->pkt_timebase.num, avctx->pkt_timebase.den,
++           avctx->color_range, avctx->colorspace, avctx->color_primaries,
++           avctx->color_trc);
++
+     ret = ff_v4l2_m2m_create_context(priv, &s);
+     if (ret < 0)
+         return ret;
