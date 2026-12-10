@@ -1,5 +1,9 @@
 name: Nuvio Steam Frame Flatpak (V4L2 hardware decode)
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:
