@@ -46,7 +46,7 @@ jobs:
       - name: Install build dependencies
         run: |
           bash ./scripts/linux/install-desktop-build-dependencies.sh \
-            ninja-build libssl-dev flatpak flatpak-builder desktop-file-utils ccache
+            ninja-build libssl-dev flatpak flatpak-builder desktop-file-utils ccache elfutils
 
       - name: Restore compiler cache
         uses: actions/cache@v4
