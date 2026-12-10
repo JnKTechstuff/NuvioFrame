@@ -126,7 +126,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          app_root="${RUNNER_TEMP}/nuvio-app-root"
+          app_root="${GITHUB_WORKSPACE}/scripts/linux/nuvio-app-root"
           bundle="Nuvio-SteamFrame-Linux-aarch64-${RELEASE_VERSION}.flatpak"
           mkdir -p "${app_root}"
           cp -a composeApp/build/compose/binaries/main-release/app/Nuvio/. "${app_root}/"
@@ -134,7 +134,6 @@ jobs:
           flatpak install --user --noninteractive --assumeyes flathub org.gnome.Platform//50 org.gnome.Sdk//50
           flatpak-builder --user --arch=aarch64 --force-clean --install-deps-from=flathub \
             --repo="${RUNNER_TEMP}/nuvio-flatpak-repo" \
-            --env=app_root="${app_root}" \
             "${RUNNER_TEMP}/nuvio-flatpak-build" scripts/linux/nuvio-flatpak.yml
           flatpak build-bundle "${RUNNER_TEMP}/nuvio-flatpak-repo" "${bundle}" com.nuvio.media.desktop
           test -s "${bundle}"
