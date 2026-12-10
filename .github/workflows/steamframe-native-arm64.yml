@@ -1,0 +1,167 @@
+name: Steam Frame Native Linux ARM64 — hardware decode test
+
+concurrency:
+  group: nuvio-arm64-active
+  cancel-in-progress: true
+
+on:
+  push:
+    branches:
+      - codex/nuvio-aarch64-flatpak
+    paths:
+      - '.github/workflows/steamframe-native-arm64.yml'
+      - 'composeApp/**'
+      - 'scripts/linux/**'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version label for the native Steam Frame test bundle
+        required: false
+        default: 0.1.42-steamframe-native-hwdec
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Steam Frame native ARM64 (hardware decode)
+    runs-on: ubuntu-24.04-arm
+    env:
+      RELEASE_VERSION: ${{ inputs.version || '0.1.42-steamframe-native-hwdec' }}
+      NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+      TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+      SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+      SIMKL_APP_NAME: ${{ secrets.SIMKL_APP_NAME }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+      NUVIO_DISCORD_CLIENT_ID: ${{ secrets.NUVIO_DISCORD_CLIENT_ID }}
+      PREMIUMIZE_CLIENT_ID: ${{ secrets.PREMIUMIZE_CLIENT_ID }}
+
+    steps:
+      - name: Check out NuvioFrame
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Check runner architecture
+        run: |
+          test "$(uname -m)" = "aarch64"
+          git lfs pull --include="composeApp/src/desktopMain/native/linux/**" --exclude=""
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y             build-essential cmake ninja-build pkg-config libssl-dev             desktop-file-utils
+
+      - name: Install Nuvio desktop native dependencies
+        run: bash ./scripts/linux/install-desktop-build-dependencies.sh
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare runtime configuration
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/android-sdk"
+          cat > local.properties <<EOF
+          NUVIO_SUPABASE_URL=https://api.nuvio.tv
+          NUVIO_SUPABASE_ANON_KEY=${NUVIO_SUPABASE_ANON_KEY}
+          NUVIO_SUPABASE_FALLBACK_URL=https://api-two.nuvioapp.space
+          TRAKT_CLIENT_ID=${TRAKT_CLIENT_ID}
+          TRAKT_CLIENT_SECRET=${TRAKT_CLIENT_SECRET}
+          TRAKT_REDIRECT_URI=nuvio://auth/trakt
+          SIMKL_CLIENT_ID=${SIMKL_CLIENT_ID}
+          SIMKL_REDIRECT_URI=nuvio://auth/simkl
+          SIMKL_APP_NAME=${SIMKL_APP_NAME}
+          TMDB_API_KEY=${TMDB_API_KEY}
+          MDBLIST_CLIENT_ID=${MDBLIST_CLIENT_ID}
+          NUVIO_DISCORD_CLIENT_ID=${NUVIO_DISCORD_CLIENT_ID}
+          INTRODB_API_URL=https://api.introdb.app/
+          IMDB_RATINGS_API_BASE_URL=https://seriesgraph.com/
+          IMDB_TAPFRAME_API_BASE_URL=https://imdb.tapframe.space/
+          PREMIUMIZE_CLIENT_ID=${PREMIUMIZE_CLIENT_ID}
+          CONTRIBUTIONS_URL=https://gitserver.tapframe.space/api/unique-contributions
+          SUPPORTERS_WALL_URL=https://nuvio.tv/api/supporters/wall
+          DONATIONS_BASE_URL=https://donate.nuvio.tv
+          DONATIONS_DONATE_URL=https://nuvio.tv/support
+          SENTRY_DSN=
+          SENTRY_DESKTOP_DSN=
+          NUVIO_DESKTOP_VERSION_NAME=${RELEASE_VERSION}
+          NUVIO_DESKTOP_VERSION_CODE=1
+          sdk.dir=${RUNNER_TEMP}/android-sdk
+          EOF
+      - name: Build the ARM64 Nuvio engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/NuvioMedia/nuvio-engine.git "${RUNNER_TEMP}/nuvio-engine"
+          cmake -S "${RUNNER_TEMP}/nuvio-engine"             -B "${RUNNER_TEMP}/nuvio-engine-build"             -G Ninja             -DCMAKE_BUILD_TYPE=Release             -DNUVIO_ENGINE_BUILD_SHARED=ON             -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON             -DNUVIO_ENGINE_BUILD_TESTS=OFF             -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/nuvio-engine-install"
+          cmake --build "${RUNNER_TEMP}/nuvio-engine-build" --parallel
+          cmake --install "${RUNNER_TEMP}/nuvio-engine-build"
+          install -Dm755             "${RUNNER_TEMP}/nuvio-engine-install/lib/libnuvio_engine.so"             composeApp/src/desktopMain/native/linux/engine/libnuvio_engine.so
+
+      - name: Enable aarch64 desktop engine loading
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("composeApp/src/desktopMain/kotlin/com/nuvio/app/features/p2p/DesktopEngineLibrary.kt")
+          s = p.read_text()
+          old = 'architecture !in setOf("amd64", "x86_64", "x64")'
+          new = 'architecture !in setOf("amd64", "x86_64", "x64", "aarch64", "arm64")'
+          if old not in s:
+              raise SystemExit("Expected x86_64 architecture gate was not found")
+          p.write_text(s.replace(old, new))
+          PY
+
+      - name: Build the ARM64 desktop bundle
+        shell: bash
+        run: |
+          ./gradlew             :composeApp:createReleaseDistributable             -Pcompose.desktop.packaging.checkJdkVendor=false             --no-configuration-cache             --no-daemon             --stacktrace
+          app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/Nuvio"
+          test -d "${app_root}"
+          test -x "${app_root}/bin/Nuvio" || test -x "${app_root}/bin/nuvio"
+
+      - name: Package native ARM64 Linux bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/Nuvio"
+          bundle_root="${RUNNER_TEMP}/Nuvio-Linux-aarch64"
+          archive="Nuvio-Linux-aarch64-${RELEASE_VERSION}.tar.gz"
+          test -d "${app_root}"
+          test -x "${app_root}/bin/Nuvio" || test -x "${app_root}/bin/nuvio"
+          rm -rf "${bundle_root}"
+          mkdir -p "${bundle_root}"
+          cp -a "${app_root}/." "${bundle_root}/"
+          cat > "${bundle_root}/README-STEAM-FRAME.md" <<'EOF'
+          # Nuvio native Linux ARM64
+
+          This bundle is built natively for aarch64 Linux and is intended for manual installation on Steam Frame. It is not a Flatpak and does not require a Flatpak runtime.\n\nThe ARM64 Linux player prefers Qualcomm V4L2 hardware decoding and safely falls back to mpv's software path when unavailable.
+
+          ## Install
+
+          Extract this directory on Steam Frame and run:
+
+              ./bin/Nuvio
+
+          If the executable is named `nuvio`, run `./bin/nuvio` instead.
+          EOF
+          tar -C "${RUNNER_TEMP}" -czf "${archive}" Nuvio-Linux-aarch64
+          test -s "${archive}"
+          file "${archive}"
+
+      - name: Upload native ARM64 bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nuvio-SteamFrame-native-Linux-arm64-hwdec-${{ inputs.version || '0.1.42-steamframe-native-hwdec' }}
+          path: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-steamframe-native-hwdec' }}.tar.gz
+          if-no-files-found: error
+          retention-days: 30
