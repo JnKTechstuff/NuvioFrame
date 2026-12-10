@@ -30,6 +30,8 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <fstream>
+#include <filesystem>
 #include <mutex>
 #include <cstdlib>
 #include <set>
@@ -1735,6 +1737,74 @@ gboolean warmupOnGtk(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+std::string redactDiagnosticText(const std::string &input) {
+    std::string output;
+    output.reserve(input.size());
+    for (size_t i = 0; i < input.size();) {
+        const size_t scheme = input.find("://", i);
+        if (scheme == std::string::npos) {
+            output.append(input, i, std::string::npos);
+            break;
+        }
+        size_t begin = scheme;
+        while (begin > i && !std::isspace(static_cast<unsigned char>(input[begin - 1])) &&
+               input[begin - 1] != '"' && input[begin - 1] != '\'') {
+            --begin;
+        }
+        output.append(input, i, begin - i);
+        output += "<redacted-url>";
+        size_t end = scheme + 3;
+        while (end < input.size() && !std::isspace(static_cast<unsigned char>(input[end])) &&
+               input[end] != '"' && input[end] != '\'') {
+            ++end;
+        }
+        i = end;
+    }
+    std::string lower = output;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (lower.find("authorization:") != std::string::npos ||
+        lower.find("cookie:") != std::string::npos ||
+        lower.find("set-cookie:") != std::string::npos) {
+        return "[redacted sensitive header]";
+    }
+    return output;
+}
+
+void appendHardwareDiagnostic(const mpv_event_log_message *msg) {
+    if (!msg || !msg->text || msg->log_level > MPV_LOG_LEVEL_INFO) return;
+    std::string prefix = msg->prefix ? msg->prefix : "";
+    std::string text = msg->text;
+    std::string lower = prefix + " " + text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (lower.find("hwdec") == std::string::npos &&
+        lower.find("v4l2") == std::string::npos &&
+        lower.find("decoder") == std::string::npos &&
+        lower.find("video chain") == std::string::npos &&
+        lower.find("video output") == std::string::npos &&
+        lower.find("vo:") == std::string::npos &&
+        lower.find("ffmpeg/video") == std::string::npos &&
+        msg->log_level > MPV_LOG_LEVEL_WARN) {
+        return;
+    }
+
+    const char *dataDir = g_get_user_data_dir();
+    if (!dataDir || !*dataDir) return;
+    const std::filesystem::path dir = std::filesystem::path(dataDir) / "nuvio";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return;
+
+    const auto path = dir / "steamframe-hwdec.log";
+    std::ofstream out(path, std::ios::app);
+    if (!out) return;
+    out << "[" << (msg->level ? msg->level : "unknown") << "] "
+        << (prefix.empty() ? "" : "[" + prefix + "] ")
+        << redactDiagnosticText(text);
+    if (text.empty() || text.back() != '\n') out << '\n';
+}
+
 void sendPlayerLog(JNIEnv *env, Player *player, const mpv_event_log_message *msg) {
     if (!env || !player->eventSink || !player->logMethod || !msg->text) return;
     jstring prefix = utf8ToJstringChecked(env, msg->prefix);
@@ -1775,6 +1845,7 @@ void runEventLoop(Player *player) {
             case MPV_EVENT_LOG_MESSAGE: {
                 auto *msg = static_cast<mpv_event_log_message *>(event->data);
                 if (msg) {
+                    appendHardwareDiagnostic(msg);
                     if (msg->log_level <= MPV_LOG_LEVEL_ERROR && msg->text) {
                         std::string prefix = msg->prefix ? msg->prefix : "";
                         std::string text = msg->text;
