@@ -23,7 +23,7 @@ internal object PlayerChapters {
 
     fun isNonStoryChapter(title: String): Boolean = segmentChapter.matches(title.trim())
 
-    private fun cleanTitle(title: String?): String? =
+    internal fun cleanTitle(title: String?): String? =
         title?.trim()?.takeIf { it.isNotEmpty() }?.takeUnless { numberedChapter.matches(it) }
 
     /** Going back within this much of a chapter's start goes to the chapter before, as in mpv. */
@@ -70,7 +70,7 @@ internal fun mpvChapters(property: (String) -> String?): List<PlayerChapter> {
         val seconds = property("chapter-list/$i/time")?.trim()?.toDoubleOrNull() ?: return@mapNotNull null
         PlayerChapter(
             startMs = (seconds * 1000.0).toLong(),
-            title = cleanTitle(property("chapter-list/$i/title")),
+            title = PlayerChapters.cleanTitle(property("chapter-list/$i/title")),
         )
     }
 }
