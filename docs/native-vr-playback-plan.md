@@ -10,13 +10,22 @@ Steam Frame supports native ARM64 Linux applications and OpenXR. The implementat
 
 - Valve Steam Frame hardware documentation: https://partner.steamgames.com/doc/steamhardware/steamframe
 
-## Hardware decode evidence
+## Hardware decode on Steam Frame
 
-Qualcomm's Snapdragon 8 Gen 3 product specification lists hardware video formats including H.264/AVC, H.265/HEVC, VP8, VP9, and AV1; the product brief also lists HDR playback capabilities. This documents codec capability at the silicon/platform level. It does not by itself confirm Steam Frame's exact SKU, Linux V4L2 decoder exposure, mpv's selected decoder, or compatibility between decoded frames and the active GPU video output.
+The Snapdragon 8 Gen 3 reference lists AV1 playback, and Qualcomm's product brief describes hardware acceleration for HEVC, VP9 and AV1. SteamOS, the installed FFmpeg build and the video output determine which formats Nuvio can accelerate on the headset.
 
-The Linux player therefore uses the copy-back V4L2 path as its compatibility-oriented hardware decode choice and keeps safe software fallback available. Force-hardware mode can still produce a black screen if decoder initialization or frame presentation fails. Device verification must inspect the active decoder (hwdec-current), video output (current-vo), GPU context, and hardware decode interop (hwdec-interop) while testing representative H.264, HEVC, VP9, and AV1 clips where available.
+- [Qualcomm Snapdragon 8 Gen 3 specifications](https://www.qualcomm.com/smartphones/products/8-series/snapdragon-8-gen-3-mobile-platform)
+- [Qualcomm product brief](https://docs.qualcomm.com/doc/87-71408-1/87-71408-1_REV_G_Snapdragon_8_gen_3_Mobile_Platform_Product_Brief.pdf)
+- [NuvioDesktop Steam Frame investigation](https://github.com/NuvioMedia/NuvioDesktop/issues/1219)
 
-Source: https://www.qualcomm.com/smartphones/products/8-series/snapdragon-8-gen-3-mobile-platform
+Nuvio prefers `v4l2m2m-copy` on ARM64 Linux. Qualcomm Iris decodes the bitstream, then mpv copies the decoded frames for display. Stream Info reports the active decoder, video output, GPU context and any hardware interop. Copy mode can work without a direct GPU interop entry.
+
+### Headset verification
+
+1. Start with automatic decoding and a short 1080p SDR H.264 clip. Confirm a visible picture and `V4L2M2M-COPY` in Stream Info. `Software` means mpv fell back to CPU decoding.
+2. Seek backward and forward, let the clip end, then open it again. An upstream report describes a Steam Frame decoder hang at the end of a clip on one mpv and FFmpeg combination. [mpv issue #18642](https://github.com/mpv-player/mpv/issues/18642)
+3. Repeat with HEVC, then VP9. Check AV1 and HDR separately. Record the SteamOS version, codec and resolution next to the decoder reading.
+4. If the picture is black, compare the same clip in software mode and record the Stream Info line in both modes. To capture native player details, start the extracted bundle from Konsole with `NUVIO_BRIDGE_DEBUG=1 ./bin/Nuvio 2>&1 | tee nuvio-playback.log`. Use a local clip for diagnostics so the log does not include stream URLs.
 
 ## Playback model
 
