@@ -10,6 +10,14 @@ Steam Frame supports native ARM64 Linux applications and OpenXR. The implementat
 
 - Valve Steam Frame hardware documentation: https://partner.steamgames.com/doc/steamhardware/steamframe
 
+## Hardware decode evidence
+
+Qualcomm's Snapdragon 8 Gen 3 product specification lists hardware video formats including H.264/AVC, H.265/HEVC, VP8, VP9, and AV1; the product brief also lists HDR playback capabilities. This documents codec capability at the silicon/platform level. It does not by itself confirm Steam Frame's exact SKU, Linux V4L2 decoder exposure, mpv's selected decoder, or compatibility between decoded frames and the active GPU video output.
+
+The Linux player therefore uses the copy-back V4L2 path as its compatibility-oriented hardware decode choice and keeps safe software fallback available. Force-hardware mode can still produce a black screen if decoder initialization or frame presentation fails. Device verification must inspect the active decoder (hwdec-current), video output (current-vo), GPU context, and hardware decode interop (hwdec-interop) while testing representative H.264, HEVC, VP9, and AV1 clips where available.
+
+Source: https://www.qualcomm.com/smartphones/products/8-series/snapdragon-8-gen-3-mobile-platform
+
 ## Playback model
 
 The common playback layer now detects a `VrVideoLayout`:
