@@ -1783,7 +1783,7 @@ void appendHardwareDiagnosticLine(const char *level, const std::string &prefix, 
     if (!out) return;
     out << "[" << (level ? level : "unknown") << "] "
         << (prefix.empty() ? "" : "[" + prefix + "] ")
-        << redactDiagnosticText(text) << '\\n';
+        << redactDiagnosticText(text) << '\n';
 }
 
 void appendHardwareDiagnostic(const mpv_event_log_message *msg) {
