@@ -38,6 +38,8 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <sys/resource.h>
+#include <sys/utsname.h>
 #include <vector>
 
 // Diagnostic logging is opt-in via NUVIO_BRIDGE_DEBUG=1 so a normal run is quiet;
@@ -1829,19 +1831,179 @@ std::string diagnosticProperty(mpv_handle *mpv, const char *name) {
     return result;
 }
 
+std::string readDiagnosticLine(const std::filesystem::path &path) {
+    std::ifstream input(path);
+    std::string line;
+    if (!std::getline(input, line)) return "n/a";
+    std::replace(line.begin(), line.end(), '\\t', ' ');
+    std::replace(line.begin(), line.end(), '\\r', ' ');
+    return line;
+}
+
+std::string readDiagnosticValue(const std::filesystem::path &path, const std::string &key) {
+    std::ifstream input(path);
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.rfind(key, 0) == 0) {
+            const size_t valueStart = line.find_first_not_of(" \\t", key.size());
+            return valueStart == std::string::npos ? "n/a" : line.substr(valueStart);
+        }
+    }
+    return "n/a";
+}
+
+std::string cpuFrequencyDiagnostics() {
+    const std::filesystem::path cpuRoot("/sys/devices/system/cpu");
+    std::error_code ec;
+    long long minKHz = std::numeric_limits<long long>::max();
+    long long maxKHz = 0;
+    for (std::filesystem::directory_iterator it(cpuRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.rfind("cpu", 0) != 0 || name.size() <= 3) continue;
+        if (!std::all_of(name.begin() + 3, name.end(), [](unsigned char ch) { return std::isdigit(ch); })) continue;
+        const std::string value = readDiagnosticLine(it->path() / "cpufreq/scaling_cur_freq");
+        if (value == "n/a") continue;
+        try {
+            const long long khz = std::stoll(value);
+            minKHz = std::min(minKHz, khz);
+            maxKHz = std::max(maxKHz, khz);
+        } catch (...) {
+        }
+    }
+    if (maxKHz == 0) return "n/a";
+    return std::to_string(minKHz) + "-" + std::to_string(maxKHz);
+}
+
+std::string thermalDiagnostics() {
+    const std::filesystem::path thermalRoot("/sys/class/thermal");
+    std::error_code ec;
+    double hottestC = -1000.0;
+    std::string hottestZone = "n/a";
+    for (std::filesystem::directory_iterator it(thermalRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.rfind("thermal_zone", 0) != 0) continue;
+        const std::string raw = readDiagnosticLine(it->path() / "temp");
+        if (raw == "n/a") continue;
+        try {
+            double value = std::stod(raw);
+            if (value > 1000.0) value /= 1000.0;
+            if (value > hottestC) {
+                hottestC = value;
+                hottestZone = readDiagnosticLine(it->path() / "type");
+            }
+        } catch (...) {
+        }
+    }
+    if (hottestC < -100.0) return "n/a";
+    return std::to_string(hottestC) + " zone=" + hottestZone;
+}
+
+std::string gpuDiagnostics() {
+    std::string busy = readDiagnosticLine("/sys/class/kgsl/kgsl-3d0/gpubusy");
+    std::string frequency = readDiagnosticLine("/sys/class/kgsl/kgsl-3d0/gpuclk");
+    const std::filesystem::path devfreqRoot("/sys/class/devfreq");
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(devfreqRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        std::string name = it->path().filename().string();
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        if (name.find("gpu") == std::string::npos && name.find("kgsl") == std::string::npos) continue;
+        if (busy == "n/a") {
+            busy = readDiagnosticLine(it->path() / "load");
+            if (busy == "n/a") busy = readDiagnosticLine(it->path() / "busy_time");
+        }
+        if (frequency == "n/a") frequency = readDiagnosticLine(it->path() / "cur_freq");
+        break;
+    }
+    return "gpu-busy=" + busy + " gpu-frequency=" + frequency;
+}
+
+std::string processUsageDiagnostics() {
+    struct rusage usage {};
+    if (getrusage(RUSAGE_SELF, &usage) != 0) {
+        return "process-cpu-percent=n/a process-peak-rss-mib=n/a";
+    }
+
+    const long long cpuMicros =
+        static_cast<long long>(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000LL +
+        usage.ru_utime.tv_usec + usage.ru_stime.tv_usec;
+    const auto now = std::chrono::steady_clock::now();
+    static std::mutex sampleMutex;
+    static std::chrono::steady_clock::time_point previousWall;
+    static long long previousCpuMicros = -1;
+    std::lock_guard<std::mutex> lock(sampleMutex);
+
+    std::string cpuPercent = "n/a";
+    if (previousCpuMicros >= 0 && previousWall.time_since_epoch().count() != 0) {
+        const auto wallMicros =
+            std::chrono::duration_cast<std::chrono::microseconds>(now - previousWall).count();
+        if (wallMicros > 0) {
+            cpuPercent = std::to_string(
+                static_cast<double>(cpuMicros - previousCpuMicros) * 100.0 /
+                static_cast<double>(wallMicros));
+        }
+    }
+    previousWall = now;
+    previousCpuMicros = cpuMicros;
+    return "process-cpu-percent=" + cpuPercent +
+           " process-rss=" + readDiagnosticValue("/proc/self/status", "VmRSS:") +
+           " process-peak-rss-mib=" + std::to_string(static_cast<double>(usage.ru_maxrss) / 1024.0) +
+           " process-threads=" + readDiagnosticValue("/proc/self/status", "Threads:") +
+           " process-context-switches=" +
+               readDiagnosticValue("/proc/self/status", "voluntary_ctxt_switches:") + "/" +
+               readDiagnosticValue("/proc/self/status", "nonvoluntary_ctxt_switches:");
+}
+
+std::string systemPressureDiagnostics() {
+    return "system-load=" + readDiagnosticLine("/proc/loadavg") +
+           " cpu-pressure=" + readDiagnosticLine("/proc/pressure/cpu") +
+           " memory-pressure=" + readDiagnosticLine("/proc/pressure/memory") +
+           " io-pressure=" + readDiagnosticLine("/proc/pressure/io") +
+           " memory-available=" + readDiagnosticValue("/proc/meminfo", "MemAvailable:") +
+           " cgroup-cpu=" + readDiagnosticLine("/sys/fs/cgroup/cpu.stat") +
+           " cgroup-memory-current=" + readDiagnosticLine("/sys/fs/cgroup/memory.current") +
+           " cgroup-memory-max=" + readDiagnosticLine("/sys/fs/cgroup/memory.max") +
+           " cpu-frequency-khz=" + cpuFrequencyDiagnostics() +
+           " thermal-max-c=" + thermalDiagnostics() +
+           " " + gpuDiagnostics();
+}
+
+std::string runtimeIdentityDiagnostics() {
+    struct utsname identity {};
+    if (uname(&identity) != 0) return "kernel=n/a architecture=n/a";
+    return "kernel=" + std::string(identity.release) +
+           " architecture=" + std::string(identity.machine);
+}
+
 void appendPlaybackMetrics(mpv_handle *mpv) {
+    static std::once_flag runtimeIdentityLogged;
+    std::call_once(runtimeIdentityLogged, [] {
+        appendHardwareDiagnosticLine("info", "nuvio-system", runtimeIdentityDiagnostics());
+    });
+
     const std::string line =
         "playback metrics: time=" + diagnosticProperty(mpv, "playback-time") +
         " hwdec=" + diagnosticProperty(mpv, "hwdec-current") +
+        " hwdec-interop=" + diagnosticProperty(mpv, "hwdec-interop") +
+        " hwdec-option=" + diagnosticProperty(mpv, "hwdec") +
         " vo=" + diagnosticProperty(mpv, "current-vo") +
+        " gpu-api=" + diagnosticProperty(mpv, "options/gpu-api") +
+        " gpu-context=" + diagnosticProperty(mpv, "options/gpu-context") +
         " source=" + diagnosticProperty(mpv, "video-params/w") + "x" +
-                     diagnosticProperty(mpv, "video-params/h") + "@" +
-                     diagnosticProperty(mpv, "video-params/fps") + " " +
-                     diagnosticProperty(mpv, "video-params/pixelformat") +
+                     diagnosticProperty(mpv, "video-params/h") +
+        " container-fps=" + diagnosticProperty(mpv, "container-fps") +
+        " source-pixfmt=" + diagnosticProperty(mpv, "video-params/pixelformat") +
+        " source-hw-pixfmt=" + diagnosticProperty(mpv, "video-params/hw-pixelformat") +
+        " output-pixfmt=" + diagnosticProperty(mpv, "video-out-params/pixelformat") +
         " output-fps=" + diagnosticProperty(mpv, "estimated-vf-fps") +
         " drops=" + diagnosticProperty(mpv, "frame-drop-count") +
         " decoder-drops=" + diagnosticProperty(mpv, "decoder-frame-drop-count") +
         " delayed=" + diagnosticProperty(mpv, "vo-delayed-frame-count") +
+        " mistimed=" + diagnosticProperty(mpv, "mistimed-frame-count") +
+        " presentation-delay=" + diagnosticProperty(mpv, "vo-presentation-delay") +
+        " display-sync=" + diagnosticProperty(mpv, "display-sync-active") +
+        " vsync-ratio=" + diagnosticProperty(mpv, "vsync-ratio") +
         " avsync=" + diagnosticProperty(mpv, "avsync") +
         " avsync-change=" + diagnosticProperty(mpv, "total-avsync-change") +
         " codec=" + diagnosticProperty(mpv, "video-codec") +
@@ -1849,10 +2011,14 @@ void appendPlaybackMetrics(mpv_handle *mpv) {
         " audio-bitrate=" + diagnosticProperty(mpv, "audio-bitrate") +
         " audio-output=" + diagnosticProperty(mpv, "current-ao") +
         " speed=" + diagnosticProperty(mpv, "speed") +
-        " display-fps=" + diagnosticProperty(mpv, "estimated-display-fps") +
+        " display-fps=" + diagnosticProperty(mpv, "display-fps") +
+        " display-size=" + diagnosticProperty(mpv, "display-width") + "x" +
+                          diagnosticProperty(mpv, "display-height") +
         " cache-seconds=" + diagnosticProperty(mpv, "demuxer-cache-duration") +
         " cache-speed=" + diagnosticProperty(mpv, "cache-speed") +
-        " cache-paused=" + diagnosticProperty(mpv, "paused-for-cache");
+        " cache-paused=" + diagnosticProperty(mpv, "paused-for-cache") +
+        " " + processUsageDiagnostics() +
+        " " + systemPressureDiagnostics();
     appendHardwareDiagnosticLine("info", "nuvio-metrics", line);
 }
 
@@ -2136,12 +2302,12 @@ JNIEXPORT jlong JNICALL NP(create)(
         mpv_set_option_string(m, "hwdec", hwdec);
         mpv_set_option_string(m, "gpu-hwdec-interop", "auto");
         if (decoderPriority == 0) {
-            mpv_set_option_string(m, "vd-lavc-software-fallback", "no");
+            mpv_set_option_string(m, "hwdec-software-fallback", "no");
         } else if (decoderPriority == 2) {
             mpv_set_option_string(m, "hwdec", "no");
-            mpv_set_option_string(m, "vd-lavc-software-fallback", "yes");
+            mpv_set_option_string(m, "hwdec-software-fallback", "yes");
         } else {
-            mpv_set_option_string(m, "vd-lavc-software-fallback", "yes");
+            mpv_set_option_string(m, "hwdec-software-fallback", "yes");
         }
         mpv_set_option_string(m, "vd-lavc-threads", "0");
         mpv_set_option_string(m, "target-colorspace-hint", "yes");
