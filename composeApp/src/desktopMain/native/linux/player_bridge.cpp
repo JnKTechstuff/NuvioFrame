@@ -1837,8 +1837,8 @@ std::string readDiagnosticLine(const std::filesystem::path &path) {
     std::ifstream input(path);
     std::string line;
     if (!std::getline(input, line)) return "n/a";
-    std::replace(line.begin(), line.end(), '\\t', ' ');
-    std::replace(line.begin(), line.end(), '\\r', ' ');
+    std::replace(line.begin(), line.end(), static_cast<char>(9), ' ');
+    std::replace(line.begin(), line.end(), static_cast<char>(13), ' ');
     return line;
 }
 
