@@ -730,6 +730,25 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     )
 }
 
+// Optional Linux OpenXR runtime probe. Kept separate from the libmpv JNI bridge so
+// OpenXR runtime initialization cannot disturb normal flat desktop playback.
+val linuxOpenXrProbeSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_runtime_probe.cpp")
+val linuxOpenXrProbeOutput = layout.buildDirectory.file("native/linux/libnuvio_openxr_probe.so")
+val buildLinuxOpenXrProbe = tasks.register<Exec>("buildLinuxOpenXrProbe") {
+    notCompatibleWithConfigurationCache("Builds the optional native OpenXR capability probe.")
+    enabled = isLinuxHost
+    inputs.file(linuxOpenXrProbeSource)
+    outputs.file(linuxOpenXrProbeOutput)
+    val src = linuxOpenXrProbeSource.asFile.absolutePath
+    val out = linuxOpenXrProbeOutput.get().asFile.absolutePath
+    doFirst { linuxOpenXrProbeOutput.get().asFile.parentFile.mkdirs() }
+    commandLine(
+        "bash", "-c",
+        "c++ -std=c++17 -shared -fPIC -O2 '$src' -o '$out' " +
+            "$(pkg-config --cflags --libs openxr) -lvulkan",
+    )
+}
+
 val windowsPlayerBridgeArch = when (System.getProperty("os.arch").lowercase()) {
     "aarch64", "arm64" -> "arm64"
     "x86" -> "x86"
