@@ -510,7 +510,7 @@ private fun PlayerScreenRuntime.BindPlayerUiVisibilityEffects() {
     LaunchedEffect(playerController, activePlaybackKey) {
         val controller = playerController ?: return@LaunchedEffect
         var foreground = true
-        var foregroundJob = launch {
+        launch {
             AppForegroundMonitor.events().collect { visibility ->
                 foreground = visibility == AppVisibility.Foreground
             }
