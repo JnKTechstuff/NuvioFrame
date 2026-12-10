@@ -32,7 +32,7 @@ def main() -> None:
         finish_args.append("--device=all")
     manifest["finish-args"] = finish_args
 
-    # 3. Disable CUDA and VDPAU when building libmpv (and ffmpeg if present)
+    # 3. Disable CUDA and VDPAU when building libmpv (using valid mpv meson options)
     def patch_modules(modules):
         if not isinstance(modules, list):
             return
@@ -47,7 +47,11 @@ def main() -> None:
                     if not any(flag in str(o) for flag in ("cuda", "vdpau"))
                 ]
                 if mod.get("buildsystem") == "meson":
-                    cleaned.extend(["-Dcuda=disabled", "-Dvdpau=disabled"])
+                    cleaned.extend([
+                        "-Dcuda-hwaccel=disabled",
+                        "-Dcuda-interop=disabled",
+                        "-Dvdpau=disabled",
+                    ])
                 mod["config-opts"] = cleaned
             if "modules" in mod:
                 patch_modules(mod["modules"])
