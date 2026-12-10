@@ -1,4 +1,4 @@
-name: Native Linux ARM64 — playback feature build
+name: Steam Frame ARM64 Flatpak — clean playback baseline
 
 concurrency:
   group: nuvio-arm64-active
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    name: Native Linux ARM64 playback feature build
+    name: Steam Frame ARM64 Flatpak build
     runs-on: ubuntu-24.04-arm
     env:
       RELEASE_VERSION: ${{ inputs.version || '0.1.42-aarch64-pr' }}
