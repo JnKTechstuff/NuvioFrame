@@ -12,27 +12,34 @@ jobs:
   build_steamframe_flatpak:
     name: Linux aarch64 - Steam Frame Flatpak
     runs-on: ubuntu-24.04-arm
+    environment: desktop-release   # holds the real secrets
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - name: Install native build dependencies
+        run: |
+          bash ./scripts/linux/install-desktop-build-dependencies.sh \
+            flatpak flatpak-builder python3-yaml desktop-file-utils
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+          java-version: 25
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Cache Flatpak runtimes & builder downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.local/share/flatpak
@@ -42,50 +49,61 @@ jobs:
           restore-keys: |
             flatpak-arm64-gnome50-
 
-      - name: Install Flatpak & native media build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            pkg-config \
-            flatpak \
-            flatpak-builder \
-            python3-yaml \
-            libmpv-dev \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libx11-dev \
-            libxcomposite-dev \
-            libxext-dev \
-            libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev
-
       - name: Add Flathub remote
-        run: |
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+        run: flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
-      - name: Build NuvioDesktop Linux distributable
-        run: |
-          if [ ! -f local.properties ]; then
-            echo "sdk.dir=$ANDROID_HOME" > local.properties
-          fi
-          chmod +x ./gradlew
-          ./gradlew :composeApp:createReleaseDistributable
+      - name: Configure desktop runtime
+        run: bash ./scripts/linux/configure-desktop-runtime.sh
 
-      - name: Derive Steam Frame Flatpak manifest
+      - name: Build aarch64 Linux app bundle
         run: |
+          set -euo pipefail
+          ./gradlew :composeApp:createReleaseDistributable \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache --no-daemon --stacktrace
+
+          base="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/Nuvio"
+          app_root="$base"
+          [[ -d "$base/Nuvio" ]] && app_root="$base/Nuvio"
+          exe="$app_root/bin/Nuvio"; [[ -x "$exe" ]] || exe="$app_root/bin/nuvio"
+          [[ -x "$exe" ]] || { echo "No executable under $app_root/bin" >&2; find "$app_root" -maxdepth 3 | head -n 100 >&2; exit 1; }
+          file "$exe"   # should report ARM aarch64
+          echo "APP_ROOT=$app_root" >> "$GITHUB_ENV"
+
+      - name: Stage Flatpak inputs and derive Steam Frame manifest
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^VERSION_NAME=(.*)$/\1/p' composeApp/Configuration/DesktopVersion.properties | head -n1)"
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+
+          mkdir -p flatpak
+          cp scripts/linux/nuvio-launcher.sh \
+             scripts/linux/linux-shortcut-definition.sh \
+             scripts/linux/com.nuvio.media.desktop.metainfo.xml \
+             flatpak/
+          chmod +x flatpak/nuvio-launcher.sh
+          sed -i "s|version=\"0.0.0\"|version=\"${version}\"|; s|date=\"1970-01-01\"|date=\"$(date -u +%F)\"|" \
+            flatpak/com.nuvio.media.desktop.metainfo.xml
+
+          cp scripts/linux/nuvio-flatpak.yml flatpak/nuvio-flatpak.yml
+          sed -i "s|\${app_root}|${APP_ROOT}|g" flatpak/nuvio-flatpak.yml
+
           python3 scripts/linux/derive-steamframe-flatpak.py \
-            scripts/linux/nuvio-flatpak.yml \
-            scripts/linux/nuvio-flatpak-steamframe.yml
+            flatpak/nuvio-flatpak.yml flatpak/nuvio-flatpak-steamframe.yml
 
       - name: Build aarch64 Flatpak bundle
         run: |
-          APP_ID=$(python3 -c "import yaml; d=yaml.safe_load(open('scripts/linux/nuvio-flatpak-steamframe.yml')); print(d.get('id') or d.get('app-id'))")
-          flatpak-builder --user --force-clean --install-deps-from=flathub --repo=flatpak-repo build-dir scripts/linux/nuvio-flatpak-steamframe.yml
-          flatpak build-bundle flatpak-repo Nuvio-Linux-aarch64-SteamFrame.flatpak "$APP_ID"
+          set -euo pipefail
+          flatpak-builder --user --force-clean --install-deps-from=flathub \
+            --repo=flatpak-repo flatpak-build flatpak/nuvio-flatpak-steamframe.yml
+          flatpak build-bundle flatpak-repo \
+            "Nuvio-Linux-aarch64-SteamFrame-${VERSION}.flatpak" com.nuvio.media.desktop
+          ls -lh Nuvio-Linux-aarch64-SteamFrame-*.flatpak
 
-      - name: Upload Steam Frame Flatpak artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload Steam Frame Flatpak
+        uses: actions/upload-artifact@v7
         with:
           name: Nuvio-Linux-aarch64-SteamFrame
-          path: Nuvio-Linux-aarch64-SteamFrame.flatpak
+          path: Nuvio-Linux-aarch64-SteamFrame-*.flatpak
+          if-no-files-found: error
+          retention-days: 14
