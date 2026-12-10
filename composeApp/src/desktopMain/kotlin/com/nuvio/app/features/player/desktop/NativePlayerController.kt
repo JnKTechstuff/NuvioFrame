@@ -42,6 +42,7 @@ import java.awt.Component
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
 import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
@@ -397,6 +398,12 @@ internal class NativePlayerController(
         // messages. Creating on the EDT is therefore the same circular wait that the teardown had:
         // the app stops responding and Windows closes it as "stopped interacting" (Hang 1002).
         // Create off the EDT and come back to it for the parts that touch Swing state.
+        val createCompleted = AtomicBoolean(false)
+        val createStartedAtNanos = System.nanoTime()
+        log.d {
+            "native create begin source=${pending.sourceUrl.toPlaybackLogKey()} " +
+                "decoderPriority=${pending.decoderPriority}"
+        }
         val createWorker = Thread({
             try {
                 runCatching {
@@ -412,7 +419,14 @@ internal class NativePlayerController(
                         pending.nvidiaRtxSuperResolutionEnabled,
                         pending.nvidiaRtxHdrEnabled,
                         eventSinkFor(pending),
-                    ).also { if (it == 0L) error("Native player did not return a handle.") }
+                    ).also {
+                        val elapsedMs = (System.nanoTime() - createStartedAtNanos) / 1_000_000L
+                        log.d {
+                            "native create returned handle=$it duration-ms=$elapsedMs " +
+                                "source=${pending.sourceUrl.toPlaybackLogKey()}"
+                        }
+                        if (it == 0L) error("Native player did not return a handle.")
+                    }
                 }.onSuccess { created ->
                     val accepted = synchronized(lifecycleLock) {
                         if (!releaseRequested && terminalReleaseFailure == null && pendingSource === pending) {
@@ -463,6 +477,7 @@ internal class NativePlayerController(
                     }
                 }
             } finally {
+                createCompleted.set(true)
                 synchronized(lifecycleLock) {
                     createsInFlight.remove(Thread.currentThread())
                 }
@@ -490,6 +505,29 @@ internal class NativePlayerController(
                 }
             }
             return
+        }
+        Thread({
+            try {
+                Thread.sleep(5_000L)
+                if (!createCompleted.get()) {
+                    log.w {
+                        "native create still blocked after 5s source=${pending.sourceUrl.toPlaybackLogKey()} " +
+                            "decoderPriority=${pending.decoderPriority}"
+                    }
+                }
+                Thread.sleep(25_000L)
+                if (!createCompleted.get()) {
+                    log.e {
+                        "native create still blocked after 30s source=${pending.sourceUrl.toPlaybackLogKey()} " +
+                            "decoderPriority=${pending.decoderPriority}"
+                    }
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }, "nuvio-player-create-watchdog").apply {
+            isDaemon = true
+            start()
         }
     }
 
