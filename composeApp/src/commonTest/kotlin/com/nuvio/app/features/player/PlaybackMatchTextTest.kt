@@ -197,4 +197,23 @@ class PlaybackMatchTextTest {
         assertEquals("Remux", badges[0].name)
         assertEquals("HEVC", badges[1].name)
     }
+    @Test
+    fun reportsTheActiveHardwareDecoder() {
+        val info = mpvMediaInfo { name ->
+            when (name) {
+                "current-tracks/video/codec" -> "hevc"
+                "hwdec-current" -> "v4l2m2m-copy"
+                else -> null
+            }
+        }
+        assertEquals("V4L2M2M-COPY", info.videoDecoder)
+    }
+
+    @Test
+    fun reportsSoftwareWhenHardwareDecodingIsUnavailable() {
+        val info = mpvMediaInfo { name ->
+            if (name == "hwdec-current") "no" else null
+        }
+        assertEquals("Software", info.videoDecoder)
+    }
 }
