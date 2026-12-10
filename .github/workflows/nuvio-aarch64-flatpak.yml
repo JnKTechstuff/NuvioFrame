@@ -50,9 +50,6 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK platform
-        run: sdkmanager "platforms;android-37"
-
       - name: Prepare test runtime configuration
         shell: bash
         run: |
