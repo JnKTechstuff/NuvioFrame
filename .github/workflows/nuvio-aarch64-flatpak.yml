@@ -45,11 +45,21 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y             build-essential cmake ninja-build pkg-config libssl-dev             flatpak flatpak-builder desktop-file-utils
+          bash ./scripts/linux/install-desktop-build-dependencies.sh \
+            ninja-build libssl-dev flatpak flatpak-builder desktop-file-utils ccache
 
-      - name: Install Nuvio desktop native dependencies
-        run: bash ./scripts/linux/install-desktop-build-dependencies.sh
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: steamframe-arm64-ccache-v1-${{ hashFiles('scripts/linux/nuvio-flatpak.yml', 'scripts/linux/install-desktop-build-dependencies.sh') }}
+          restore-keys: |
+            steamframe-arm64-ccache-v1-
+
+      - name: Configure compiler cache
+        run: |
+          ccache --set-config=max_size=2G
+          ccache --show-config
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -59,6 +69,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Prepare runtime configuration
         shell: bash
@@ -96,10 +108,21 @@ jobs:
         run: |
           set -euo pipefail
           git clone --depth 1 https://github.com/NuvioMedia/nuvio-engine.git "${RUNNER_TEMP}/nuvio-engine"
-          cmake -S "${RUNNER_TEMP}/nuvio-engine"             -B "${RUNNER_TEMP}/nuvio-engine-build"             -G Ninja             -DCMAKE_BUILD_TYPE=Release             -DNUVIO_ENGINE_BUILD_SHARED=ON             -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON             -DNUVIO_ENGINE_BUILD_TESTS=OFF             -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/nuvio-engine-install"
+          cmake -S "${RUNNER_TEMP}/nuvio-engine" \
+            -B "${RUNNER_TEMP}/nuvio-engine-build" \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DNUVIO_ENGINE_BUILD_SHARED=ON \
+            -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON \
+            -DNUVIO_ENGINE_BUILD_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/nuvio-engine-install"
           cmake --build "${RUNNER_TEMP}/nuvio-engine-build" --parallel
           cmake --install "${RUNNER_TEMP}/nuvio-engine-build"
-          install -Dm755             "${RUNNER_TEMP}/nuvio-engine-install/lib/libnuvio_engine.so"             composeApp/src/desktopMain/native/linux/engine/libnuvio_engine.so
+          install -Dm755 \
+            "${RUNNER_TEMP}/nuvio-engine-install/lib/libnuvio_engine.so" \
+            composeApp/src/desktopMain/native/linux/engine/libnuvio_engine.so
 
       - name: Enable aarch64 desktop engine loading
         run: |
@@ -112,12 +135,15 @@ jobs:
           if old not in s:
               raise SystemExit("Expected x86_64 architecture gate was not found")
           p.write_text(s.replace(old, new))
-          PY
 
       - name: Build the ARM64 desktop bundle
         shell: bash
         run: |
-          ./gradlew             :composeApp:createReleaseDistributable             -Pcompose.desktop.packaging.checkJdkVendor=false             --no-configuration-cache             --no-daemon             --stacktrace
+          ./gradlew \
+            :composeApp:createReleaseDistributable \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-daemon \
+            --stacktrace
           app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/Nuvio"
           test -d "${app_root}"
           test -x "${app_root}/bin/Nuvio" || test -x "${app_root}/bin/nuvio"
@@ -132,12 +158,13 @@ jobs:
           cp -a composeApp/build/compose/binaries/main-release/app/Nuvio/. "${app_root}/"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive --assumeyes flathub org.gnome.Platform//50 org.gnome.Sdk//50
-          flatpak-builder --user --arch=aarch64 --force-clean --install-deps-from=flathub \
+          flatpak-builder --user --arch=aarch64 --force-clean --ccache --install-deps-from=flathub \
             --repo="${RUNNER_TEMP}/nuvio-flatpak-repo" \
             "${RUNNER_TEMP}/nuvio-flatpak-build" scripts/linux/nuvio-flatpak.yml
           flatpak build-bundle "${RUNNER_TEMP}/nuvio-flatpak-repo" "${bundle}" com.nuvio.media.desktop
           test -s "${bundle}"
           file "${bundle}"
+          ccache --show-stats
 
       - name: Upload Steam Frame ARM64 Flatpak
         uses: actions/upload-artifact@v4
