@@ -1,4 +1,4 @@
-name: Steam Frame ARM64 Flatpak — clean playback baseline
+name: Steam Frame ARM64 Flatpak — playback features
 
 concurrency:
   group: nuvio-arm64-active
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    name: Steam Frame ARM64 Flatpak build
+    name: Steam Frame ARM64 Flatpak playback build
     runs-on: ubuntu-24.04-arm
     env:
       RELEASE_VERSION: ${{ inputs.version || '0.1.42-aarch64-pr' }}
@@ -139,7 +139,7 @@ jobs:
           test -s "${bundle}"
           file "${bundle}"
 
-      - name: Upload Steam Frame ARM64 Flatpak
+      - name: Upload Steam Frame ARM64 feature Flatpak
         uses: actions/upload-artifact@v4
         with:
           name: Nuvio-SteamFrame-Flatpak-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}
