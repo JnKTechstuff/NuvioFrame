@@ -12,6 +12,8 @@ base_packages=(
     libgstreamer1.0-dev
     libgtk-3-dev
     libmpv-dev
+    libopenxr-dev
+    libvulkan-dev
     libwebkit2gtk-4.1-dev
     libx11-dev
     libxcomposite-dev
