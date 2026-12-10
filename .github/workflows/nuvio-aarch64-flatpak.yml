@@ -21,26 +21,15 @@ jobs:
     runs-on: ubuntu-24.04-arm
     env:
       RELEASE_VERSION: ${{ inputs.version || '0.1.42-aarch64-pr' }}
-      NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
       NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
-      NUVIO_SUPABASE_FALLBACK_URL: ${{ secrets.NUVIO_SUPABASE_FALLBACK_URL }}
       TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
       TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
-      TRAKT_REDIRECT_URI: ${{ secrets.TRAKT_REDIRECT_URI }}
       SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
-      SIMKL_REDIRECT_URI: ${{ secrets.SIMKL_REDIRECT_URI }}
       SIMKL_APP_NAME: ${{ secrets.SIMKL_APP_NAME }}
       TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
       MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
       NUVIO_DISCORD_CLIENT_ID: ${{ secrets.NUVIO_DISCORD_CLIENT_ID }}
-      INTRODB_API_URL: ${{ secrets.INTRODB_API_URL }}
-      IMDB_RATINGS_API_BASE_URL: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
-      IMDB_TAPFRAME_API_BASE_URL: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}
       PREMIUMIZE_CLIENT_ID: ${{ secrets.PREMIUMIZE_CLIENT_ID }}
-      CONTRIBUTIONS_URL: ${{ secrets.CONTRIBUTIONS_URL }}
-      SUPPORTERS_WALL_URL: ${{ secrets.SUPPORTERS_WALL_URL }}
-      DONATIONS_BASE_URL: ${{ secrets.DONATIONS_BASE_URL }}
-      DONATIONS_DONATE_URL: ${{ secrets.DONATIONS_DONATE_URL }}
 
     steps:
       - name: Check out NuvioFrame
@@ -75,26 +64,26 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/android-sdk"
           cat > local.properties <<EOF
-          NUVIO_SUPABASE_URL=${NUVIO_SUPABASE_URL}
+          NUVIO_SUPABASE_URL=https://api.nuvio.tv
           NUVIO_SUPABASE_ANON_KEY=${NUVIO_SUPABASE_ANON_KEY}
-          NUVIO_SUPABASE_FALLBACK_URL=${NUVIO_SUPABASE_FALLBACK_URL}
+          NUVIO_SUPABASE_FALLBACK_URL=https://api-two.nuvioapp.space
           TRAKT_CLIENT_ID=${TRAKT_CLIENT_ID}
           TRAKT_CLIENT_SECRET=${TRAKT_CLIENT_SECRET}
-          TRAKT_REDIRECT_URI=${TRAKT_REDIRECT_URI}
+          TRAKT_REDIRECT_URI=nuvio://auth/trakt
           SIMKL_CLIENT_ID=${SIMKL_CLIENT_ID}
-          SIMKL_REDIRECT_URI=${SIMKL_REDIRECT_URI}
+          SIMKL_REDIRECT_URI=nuvio://auth/simkl
           SIMKL_APP_NAME=${SIMKL_APP_NAME}
           TMDB_API_KEY=${TMDB_API_KEY}
           MDBLIST_CLIENT_ID=${MDBLIST_CLIENT_ID}
           NUVIO_DISCORD_CLIENT_ID=${NUVIO_DISCORD_CLIENT_ID}
-          INTRODB_API_URL=${INTRODB_API_URL}
-          IMDB_RATINGS_API_BASE_URL=${IMDB_RATINGS_API_BASE_URL}
-          IMDB_TAPFRAME_API_BASE_URL=${IMDB_TAPFRAME_API_BASE_URL}
+          INTRODB_API_URL=https://api.introdb.app/
+          IMDB_RATINGS_API_BASE_URL=https://seriesgraph.com/
+          IMDB_TAPFRAME_API_BASE_URL=https://imdb.tapframe.space/
           PREMIUMIZE_CLIENT_ID=${PREMIUMIZE_CLIENT_ID}
-          CONTRIBUTIONS_URL=${CONTRIBUTIONS_URL}
-          SUPPORTERS_WALL_URL=${SUPPORTERS_WALL_URL}
-          DONATIONS_BASE_URL=${DONATIONS_BASE_URL}
-          DONATIONS_DONATE_URL=${DONATIONS_DONATE_URL}
+          CONTRIBUTIONS_URL=https://gitserver.tapframe.space/api/unique-contributions
+          SUPPORTERS_WALL_URL=https://nuvio.tv/api/supporters/wall
+          DONATIONS_BASE_URL=https://donate.nuvio.tv
+          DONATIONS_DONATE_URL=https://nuvio.tv/support
           SENTRY_DSN=
           SENTRY_DESKTOP_DSN=
           NUVIO_DESKTOP_VERSION_NAME=${RELEASE_VERSION}
