@@ -13,6 +13,7 @@
 
 #include <jni.h>
 #include <mpv/client.h>
+#include <dlfcn.h>
 
 #include <gtk/gtk.h>
 #include <gdk/gdkx.h>
@@ -2580,6 +2581,18 @@ JNIEXPORT jlong JNICALL NP(create)(
     // decimals make mpv_create fail); the JVM uses java.util.Locale, so
     // this C-level change does not affect Java number formatting.
     setlocale(LC_NUMERIC, "C");
+
+    Dl_info mpvLibrary{};
+    Dl_info codecLibrary{};
+    const void *codecVersionSymbol = dlsym(RTLD_DEFAULT, "avcodec_version");
+    const bool foundMpv = dladdr(reinterpret_cast<void *>(mpv_create), &mpvLibrary) != 0;
+    const bool foundCodec = codecVersionSymbol && dladdr(codecVersionSymbol, &codecLibrary) != 0;
+    appendHardwareDiagnosticLine(
+        "info", "nuvio-runtime",
+        std::string("diagnostic-build=0.1.57-library-origin mpv=") +
+        (foundMpv && mpvLibrary.dli_fname ? mpvLibrary.dli_fname : "unresolved") +
+        " avcodec=" +
+        (foundCodec && codecLibrary.dli_fname ? codecLibrary.dli_fname : "unresolved"));
 
     rememberAppXErrorHandler();
     auto *player = new Player();
