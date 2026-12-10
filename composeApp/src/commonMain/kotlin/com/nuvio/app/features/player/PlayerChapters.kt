@@ -11,6 +11,21 @@ data class PlayerChapter(
 
 internal object PlayerChapters {
 
+    private val numberedChapter = Regex(
+        """^(?:chapter|chap\.?|ch\.?|chapitre|kapitel|capitolo|cap[ií]tulo|hoofdstuk|rozdzia[lł]|глава)\s*0*\d+$|^第\s*0*\d+\s*章$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val segmentChapter = Regex(
+        """^(?:recap|previously(?: on)?(?: .*)?|intro|opening(?: credits| titles| theme| song)?|op|outro|credits|end credits|preview)(?:[\s._#-]*\d+)?[.:!]?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isNonStoryChapter(title: String): Boolean = segmentChapter.matches(title.trim())
+
+    internal fun cleanTitle(title: String?): String? =
+        title?.trim()?.takeIf { it.isNotEmpty() }?.takeUnless { numberedChapter.matches(it) }
+
     /** Going back within this much of a chapter's start goes to the chapter before, as in mpv. */
     const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
 
@@ -21,8 +36,10 @@ internal object PlayerChapters {
     fun normalize(chapters: List<PlayerChapter>): List<PlayerChapter> {
         val sorted = chapters
             .filter { it.startMs >= 0L }
+            .filterNot { it.title?.let(::isNonStoryChapter) == true }
             .sortedBy { it.startMs }
             .distinctBy { it.startMs }
+            .map { it.copy(title = cleanTitle(it.title)) }
         return if (sorted.size < 2) emptyList() else sorted
     }
 
@@ -53,7 +70,7 @@ internal fun mpvChapters(property: (String) -> String?): List<PlayerChapter> {
         val seconds = property("chapter-list/$i/time")?.trim()?.toDoubleOrNull() ?: return@mapNotNull null
         PlayerChapter(
             startMs = (seconds * 1000.0).toLong(),
-            title = property("chapter-list/$i/title")?.trim()?.takeIf { it.isNotBlank() },
+            title = PlayerChapters.cleanTitle(property("chapter-list/$i/title")),
         )
     }
 }
