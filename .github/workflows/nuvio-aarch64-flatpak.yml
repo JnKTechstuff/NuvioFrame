@@ -122,39 +122,28 @@ jobs:
           test -d "${app_root}"
           test -x "${app_root}/bin/Nuvio" || test -x "${app_root}/bin/nuvio"
 
-      - name: Package native ARM64 Linux bundle
+      - name: Build and package Steam Frame ARM64 Flatpak
         shell: bash
         run: |
           set -euo pipefail
-          app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/Nuvio"
-          bundle_root="${RUNNER_TEMP}/Nuvio-Linux-aarch64"
-          archive="Nuvio-Linux-aarch64-${RELEASE_VERSION}.tar.gz"
-          test -d "${app_root}"
-          test -x "${app_root}/bin/Nuvio" || test -x "${app_root}/bin/nuvio"
-          rm -rf "${bundle_root}"
-          mkdir -p "${bundle_root}"
-          cp -a "${app_root}/." "${bundle_root}/"
-          cat > "${bundle_root}/README-STEAM-FRAME.md" <<'EOF'
-          # Nuvio native Linux ARM64
+          app_root="${RUNNER_TEMP}/nuvio-app-root"
+          bundle="Nuvio-SteamFrame-Linux-aarch64-${RELEASE_VERSION}.flatpak"
+          mkdir -p "${app_root}"
+          cp -a composeApp/build/compose/binaries/main-release/app/Nuvio/. "${app_root}/"
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive --assumeyes flathub org.gnome.Platform//50 org.gnome.Sdk//50
+          flatpak-builder --user --arch=aarch64 --force-clean --install-deps-from=flathub \
+            --repo="${RUNNER_TEMP}/nuvio-flatpak-repo" \
+            --env=app_root="${app_root}" \
+            "${RUNNER_TEMP}/nuvio-flatpak-build" scripts/linux/nuvio-flatpak.yml
+          flatpak build-bundle "${RUNNER_TEMP}/nuvio-flatpak-repo" "${bundle}" com.nuvio.media.desktop
+          test -s "${bundle}"
+          file "${bundle}"
 
-          This bundle is built natively for aarch64 Linux and is intended for manual installation on Steam Frame.
-
-          ## Install
-
-          Extract this directory on Steam Frame and run:
-
-              ./bin/Nuvio
-
-          If the executable is named `nuvio`, run `./bin/nuvio` instead.
-          EOF
-          tar -C "${RUNNER_TEMP}" -czf "${archive}" Nuvio-Linux-aarch64
-          test -s "${archive}"
-          file "${archive}"
-
-      - name: Upload native ARM64 bundle
+      - name: Upload Steam Frame ARM64 Flatpak
         uses: actions/upload-artifact@v4
         with:
-          name: Nuvio-native-Linux-arm64-features-${{ inputs.version || '0.1.42-aarch64-pr' }}
-          path: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.tar.gz
+          name: Nuvio-SteamFrame-Flatpak-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}
+          path: Nuvio-SteamFrame-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.flatpak
           if-no-files-found: error
           retention-days: 30
