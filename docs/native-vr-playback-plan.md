@@ -6,6 +6,10 @@ Add an optional immersive playback mode for Steam Frame's native Linux ARM64 bui
 
 Steam Frame supports native ARM64 Linux applications and OpenXR. The implementation target is therefore a native Linux/OpenXR session, not an Android APK, WebXR page, Proton process, or Android-TV player stack.
 
+## Reference source
+
+- Valve Steam Frame hardware documentation: https://partner.steamgames.com/doc/steamhardware/steamframe
+
 ## Playback model
 
 The common playback layer now detects a `VrVideoLayout`:
