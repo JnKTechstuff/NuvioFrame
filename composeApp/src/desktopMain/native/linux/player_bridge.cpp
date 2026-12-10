@@ -1771,6 +1771,21 @@ std::string redactDiagnosticText(const std::string &input) {
     return output;
 }
 
+void appendHardwareDiagnosticLine(const char *level, const std::string &prefix, const std::string &text) {
+    const char *dataDir = g_get_user_data_dir();
+    if (!dataDir || !*dataDir) return;
+    const std::filesystem::path dir = std::filesystem::path(dataDir) / "nuvio";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return;
+
+    std::ofstream out(dir / "steamframe-hwdec.log", std::ios::app);
+    if (!out) return;
+    out << "[" << (level ? level : "unknown") << "] "
+        << (prefix.empty() ? "" : "[" + prefix + "] ")
+        << redactDiagnosticText(text) << '\\n';
+}
+
 void appendHardwareDiagnostic(const mpv_event_log_message *msg) {
     if (!msg || !msg->text || msg->log_level > MPV_LOG_LEVEL_INFO) return;
     std::string prefix = msg->prefix ? msg->prefix : "";
@@ -1789,20 +1804,7 @@ void appendHardwareDiagnostic(const mpv_event_log_message *msg) {
         return;
     }
 
-    const char *dataDir = g_get_user_data_dir();
-    if (!dataDir || !*dataDir) return;
-    const std::filesystem::path dir = std::filesystem::path(dataDir) / "nuvio";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) return;
-
-    const auto path = dir / "steamframe-hwdec.log";
-    std::ofstream out(path, std::ios::app);
-    if (!out) return;
-    out << "[" << (msg->level ? msg->level : "unknown") << "] "
-        << (prefix.empty() ? "" : "[" + prefix + "] ")
-        << redactDiagnosticText(text);
-    if (text.empty() || text.back() != '\n') out << '\n';
+    appendHardwareDiagnosticLine(msg->level, prefix, text);
 }
 
 void sendPlayerLog(JNIEnv *env, Player *player, const mpv_event_log_message *msg) {
@@ -2131,24 +2133,37 @@ JNIEXPORT jlong JNICALL NP(create)(
             NUVIO_ERR("mpv_create() returned NULL on retry");
             break;
         }
+        appendHardwareDiagnosticLine("info", "nuvio",
+            std::string("initializing mpv: gpu-context=") + attempts[a].ctx +
+            " hwdec=" + attempts[a].hwdec +
+            " decoder-priority=" + std::to_string(static_cast<int>(decoderPriority)));
         configure(player->mpv, attempts[a].ctx, attempts[a].hwdec);
         initResult = mpv_initialize(player->mpv);
         if (initResult >= 0) {
+            appendHardwareDiagnosticLine("info", "nuvio",
+                std::string("mpv initialized: gpu-context=") + attempts[a].ctx +
+                " hwdec=" + attempts[a].hwdec);
             if (a > 0) {
                 NUVIO_ERR("gpu-context %s failed to initialize; using %s instead",
                           attempts[0].ctx, attempts[a].ctx);
             }
             break;
         }
-        NUVIO_ERR("mpv_initialize failed (gpu-context=%s): %s", attempts[a].ctx,
-                  mpv_error_string(initResult));
+        const std::string initFailure =
+            std::string("mpv_initialize failed (gpu-context=") + attempts[a].ctx +
+            "): " + mpv_error_string(initResult);
+        appendHardwareDiagnosticLine("error", "nuvio", initFailure);
+        NUVIO_ERR("%s", initFailure.c_str());
         // Drain any queued log messages explaining the failure.
         for (int i = 0; i < 50; ++i) {
             mpv_event *ev = mpv_wait_event(player->mpv, 0.0);
             if (!ev || ev->event_id == MPV_EVENT_NONE) break;
             if (ev->event_id == MPV_EVENT_LOG_MESSAGE) {
                 auto *m = static_cast<mpv_event_log_message *>(ev->data);
-                if (m) NUVIO_LOG("mpv[%s] %s: %s", m->level, m->prefix, m->text);
+                if (m) {
+                    appendHardwareDiagnostic(m);
+                    NUVIO_LOG("mpv[%s] %s: %s", m->level, m->prefix, m->text);
+                }
             }
         }
         mpv_destroy(player->mpv);
