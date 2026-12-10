@@ -992,6 +992,14 @@ val prepareMacosPlayerAppResources = tasks.register<Sync>("prepareMacosPlayerApp
     into(macosPlayerAppResourcesRoot.map { it.dir("macos/native/macos") })
 }
 
+val linuxPlayerAppResourcesRoot = layout.buildDirectory.dir("linuxPlayerAppResources")
+val prepareLinuxPlayerAppResources = tasks.register<Sync>("prepareLinuxPlayerAppResources") {
+    enabled = isLinuxHost
+    dependsOn(buildLinuxOpenXrProbe)
+    from(linuxOpenXrProbeOutput)
+    into(linuxPlayerAppResourcesRoot.map { it.dir("linux/native/linux") })
+}
+
 tasks.withType<Jar>().configureEach {
     if (isWindowsHost && name == "desktopJar") {
         dependsOn(buildWindowsPlayerBridge, prepareWindowsPlayerRuntime, generateWindowsPlayerRuntimeIndex)
@@ -1022,6 +1030,9 @@ tasks.withType<Jar>().configureEach {
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     if (isMacHost) {
         dependsOn(prepareMacosPlayerAppResources)
+    }
+    if (isLinuxHost) {
+        dependsOn(prepareLinuxPlayerAppResources)
     }
 }
 
@@ -1432,6 +1443,8 @@ compose.desktop {
             vendor = "Nuvio Media"
             if (isMacHost) {
                 appResourcesRootDir.set(macosPlayerAppResourcesRoot)
+            } else if (isLinuxHost) {
+                appResourcesRootDir.set(linuxPlayerAppResourcesRoot)
             }
             modules(
                 "java.instrument",

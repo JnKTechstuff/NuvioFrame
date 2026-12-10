@@ -134,7 +134,12 @@ jobs:
           rm -rf "${bundle_root}"
           mkdir -p "${bundle_root}"
           cp -a "${app_root}/." "${bundle_root}/"
-          native_dir="${bundle_root}/native/linux"
+          mapfile -t probes < <(find "${bundle_root}" -type f -name libnuvio_openxr_probe.so)
+          if [ "${#probes[@]}" -ne 1 ]; then
+            echo "Expected one OpenXR probe in the packaged application resources" >&2
+            exit 1
+          fi
+          native_dir="$(dirname "${probes[0]}")"
           if [ -f /usr/lib/aarch64-linux-gnu/libopenxr_loader.so.1 ]; then
             cp -L /usr/lib/aarch64-linux-gnu/libopenxr_loader.so.1 "${native_dir}/libopenxr_loader.so.1"
             ln -sf libopenxr_loader.so.1 "${native_dir}/libopenxr_loader.so"
@@ -148,7 +153,8 @@ jobs:
 
           This bundle is built natively for aarch64 Linux and is intended for manual installation on Steam Frame. It is not a Flatpak and does not require a Flatpak runtime.
           
-          The ARM64 Linux player prefers Qualcomm V4L2 hardware decoding and safely falls back to mpv's software path when unavailable.
+          The ARM64 Linux player prefers V4L2 hardware decoding and can fall back to software decoding in automatic mode.
+          The Linux player bridge uses the host's libmpv and system libraries. The included OpenXR loader still needs an active headset runtime.
 
           ## Install
 
