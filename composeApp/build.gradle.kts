@@ -730,6 +730,27 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     )
 }
 
+// Optional Linux OpenXR runtime probe. Kept separate from the libmpv JNI bridge so
+// OpenXR runtime initialization cannot disturb normal flat desktop playback.
+val linuxOpenXrProbeSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_runtime_probe.cpp")
+val linuxOpenXrProbeOutput = layout.buildDirectory.file("native/linux/libnuvio_openxr_probe.so")
+val buildLinuxOpenXrProbe = tasks.register<Exec>("buildLinuxOpenXrProbe") {
+    notCompatibleWithConfigurationCache("Builds the optional native OpenXR capability probe.")
+    enabled = isLinuxHost
+    inputs.file(linuxOpenXrProbeSource)
+    inputs.property("javaHome", linuxPlayerBridgeJavaHome)
+    outputs.file(linuxOpenXrProbeOutput)
+    val src = linuxOpenXrProbeSource.asFile.absolutePath
+    val out = linuxOpenXrProbeOutput.get().asFile.absolutePath
+    val jni = "$linuxPlayerBridgeJavaHome/include"
+    doFirst { linuxOpenXrProbeOutput.get().asFile.parentFile.mkdirs() }
+    commandLine(
+        "bash", "-c",
+        "c++ -std=c++17 -shared -fPIC -O2 -I'$jni' -I'$jni/linux' '$src' -o '$out' " +
+            "$(pkg-config --cflags --libs openxr) -lvulkan",
+    )
+}
+
 val windowsPlayerBridgeArch = when (System.getProperty("os.arch").lowercase()) {
     "aarch64", "arm64" -> "arm64"
     "x86" -> "x86"
@@ -971,6 +992,14 @@ val prepareMacosPlayerAppResources = tasks.register<Sync>("prepareMacosPlayerApp
     into(macosPlayerAppResourcesRoot.map { it.dir("macos/native/macos") })
 }
 
+val linuxPlayerAppResourcesRoot = layout.buildDirectory.dir("linuxPlayerAppResources")
+val prepareLinuxPlayerAppResources = tasks.register<Sync>("prepareLinuxPlayerAppResources") {
+    enabled = isLinuxHost
+    dependsOn(buildLinuxOpenXrProbe)
+    from(linuxOpenXrProbeOutput)
+    into(linuxPlayerAppResourcesRoot.map { it.dir("linux/native/linux") })
+}
+
 tasks.withType<Jar>().configureEach {
     if (isWindowsHost && name == "desktopJar") {
         dependsOn(buildWindowsPlayerBridge, prepareWindowsPlayerRuntime, generateWindowsPlayerRuntimeIndex)
@@ -985,8 +1014,11 @@ tasks.withType<Jar>().configureEach {
         }
     }
     if (isLinuxHost && name == "desktopJar") {
-        dependsOn(buildLinuxPlayerBridge)
+        dependsOn(buildLinuxPlayerBridge, buildLinuxOpenXrProbe)
         from(linuxPlayerBridgeOutput) {
+            into("native/linux")
+        }
+        from(linuxOpenXrProbeOutput) {
             into("native/linux")
         }
         from(layout.projectDirectory.file("src/desktopMain/native/linux/engine/libnuvio_engine.so")) {
@@ -998,6 +1030,9 @@ tasks.withType<Jar>().configureEach {
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     if (isMacHost) {
         dependsOn(prepareMacosPlayerAppResources)
+    }
+    if (isLinuxHost) {
+        dependsOn(prepareLinuxPlayerAppResources)
     }
 }
 
@@ -1408,6 +1443,8 @@ compose.desktop {
             vendor = "Nuvio Media"
             if (isMacHost) {
                 appResourcesRootDir.set(macosPlayerAppResourcesRoot)
+            } else if (isLinuxHost) {
+                appResourcesRootDir.set(linuxPlayerAppResourcesRoot)
             }
             modules(
                 "java.instrument",
