@@ -2039,10 +2039,18 @@ JNIEXPORT jlong JNICALL NP(create)(
     const char *gpuCtxEnv = getenv("NUVIO_MPV_GPU_CONTEXT");
     const char *hwdecEnv = getenv("NUVIO_MPV_HWDEC");
     bool ctxPinned = gpuCtxEnv && *gpuCtxEnv;
+#if defined(__aarch64__)
+    // Steam Frame's Qualcomm decoder is exposed through stateful V4L2. Try the
+    // copy-back path first, then let mpv safely fall back if this stream or
+    // runtime does not expose a compatible V4L2 decoder.
+    const char *nativeHwdec = "v4l2m2m-copy,auto-safe";
+#else
+    const char *nativeHwdec = "auto";
+#endif
     struct Attempt { const char *ctx; const char *hwdec; };
     Attempt attempts[2] = {
-        {ctxPinned ? gpuCtxEnv : "x11egl", (hwdecEnv && *hwdecEnv) ? hwdecEnv : "auto"},
-        {"x11vk", (hwdecEnv && *hwdecEnv) ? hwdecEnv : "nvdec-copy"},
+        {ctxPinned ? gpuCtxEnv : "x11egl", (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec},
+        {"x11vk", (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec},
     };
     int nAttempts = ctxPinned ? 1 : 2;
     int initResult = MPV_ERROR_GENERIC;
