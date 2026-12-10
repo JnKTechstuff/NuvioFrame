@@ -1,5 +1,5 @@
 diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
-index 23474ee..caad0c5 100644
+index 23474ee..025f327 100644
 --- a/libavcodec/v4l2_buffers.c
 +++ b/libavcodec/v4l2_buffers.c
 @@ -21,6 +21,7 @@
@@ -33,7 +33,7 @@ index 23474ee..caad0c5 100644
          frame->decode_error_flags |= FF_DECODE_ERROR_INVALID_BITSTREAM;
      }
  
-@@ -476,8 +484,38 @@ int ff_v4l2_buffer_buf_to_avpkt(AVPacket *pkt, V4L2Buffer *avbuf)
+@@ -476,16 +484,47 @@ int ff_v4l2_buffer_buf_to_avpkt(AVPacket *pkt, V4L2Buffer *avbuf)
  
  int ff_v4l2_buffer_avpkt_to_buf(const AVPacket *pkt, V4L2Buffer *out)
  {
@@ -56,7 +56,7 @@ index 23474ee..caad0c5 100644
 +    }
 +    if (packet_count <= 180 || packet_count % 60 == 0 ||
 +        pkt->size > out->plane_info[0].length)
-+        av_log(logger(out), AV_LOG_WARNING,
++        av_log(logger(out), AV_LOG_VERBOSE,
 +               "STEAMFRAME_DIAG packet n=%u size=%d capacity=%zu pts=%" PRId64
 +               " dts=%" PRId64 " key=%d nal-count=%u nal-types=%u,%u,%u,%u\n",
 +               packet_count, pkt->size, out->plane_info[0].length,
@@ -72,7 +72,18 @@ index 23474ee..caad0c5 100644
      ret = v4l2_bufref_to_buf(out, 0, pkt->data, pkt->size, 0);
      if (ret)
          return ret;
-@@ -505,8 +543,13 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
+ 
+     v4l2_set_pts(out, pkt->pts);
+ 
+-    if (pkt->flags & AV_PKT_FLAG_KEY)
+-        out->flags = V4L2_BUF_FLAG_KEYFRAME;
++    /* MMAP OUTPUT buffers are reused. Do not carry the previous packet's
++     * KEYFRAME flag into an unrelated P/B packet on the same buffer. */
++    out->flags = (pkt->flags & AV_PKT_FLAG_KEY) ? V4L2_BUF_FLAG_KEYFRAME : 0;
+ 
+     return 0;
+ }
+@@ -505,8 +544,13 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
      }
  
      ret = ioctl(buf_to_m2mctx(avbuf)->fd, VIDIOC_QUERYBUF, &avbuf->buf);
@@ -88,7 +99,7 @@ index 23474ee..caad0c5 100644
  
      if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
          avbuf->num_planes = 0;
-@@ -559,13 +602,34 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
+@@ -559,13 +603,34 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
  
  int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf)
  {
@@ -102,7 +113,7 @@ index 23474ee..caad0c5 100644
  
 +    ++*count;
 +    if (*count <= 180 || *count % 60 == 0)
-+        av_log(logger(avbuf), AV_LOG_WARNING,
++        av_log(logger(avbuf), AV_LOG_VERBOSE,
 +               "STEAMFRAME_DIAG qbuf queue=%s n=%u index=%u bytesused=%u capacity=%zu flags=0x%x pts-sec=%ld pts-usec=%ld\n",
 +               avbuf->context->name, *count, avbuf->buf.index,
 +               V4L2_TYPE_IS_MULTIPLANAR(avbuf->buf.type) ?
@@ -126,7 +137,7 @@ index 23474ee..caad0c5 100644
      avbuf->status = V4L2BUF_IN_DRIVER;
  
 diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
-index be1df37..a87eefb 100644
+index be1df37..1f2dc9d 100644
 --- a/libavcodec/v4l2_context.c
 +++ b/libavcodec/v4l2_context.c
 @@ -178,6 +178,7 @@ static int v4l2_handle_event(V4L2Context *ctx)
@@ -268,7 +279,7 @@ index be1df37..a87eefb 100644
 +            ++*count;
 +            if (*count <= 180 || *count % 60 == 0 ||
 +                (buf.flags & V4L2_BUF_FLAG_ERROR && *count <= 600))
-+                av_log(logger(ctx), AV_LOG_WARNING,
++                av_log(logger(ctx), AV_LOG_VERBOSE,
 +                       "STEAMFRAME_DIAG dqbuf queue=%s n=%u index=%u sequence=%u bytesused=%u flags=0x%x pts-sec=%ld pts-usec=%ld\n",
 +                       ctx->name, *count, buf.index, buf.sequence, bytesused,
 +                       buf.flags, (long)buf.timestamp.tv_sec,
@@ -312,7 +323,36 @@ index be1df37..a87eefb 100644
      if (ret < 0)
          return AVERROR(errno);
  
-@@ -693,7 +752,18 @@ int ff_v4l2_context_get_format(V4L2Context* ctx, int probe)
+@@ -627,6 +686,7 @@ int ff_v4l2_context_enqueue_packet(V4L2Context* ctx, const AVPacket* pkt)
+ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+ {
+     V4L2Buffer *avbuf;
++    int ret;
+ 
+     /*
+      * timeout=-1 blocks until:
+@@ -641,6 +701,20 @@ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+         return AVERROR(EAGAIN);
+     }
+ 
++    /* Iris can return an empty buffer with ERROR when it cannot decode a
++     * picture. It is not a frame: passing its full P010 mapping to mpv makes
++     * playback appear black and wastes substantial copy/render work. */
++    if (ctx_to_m2mctx(ctx)->wait_for_source_change &&
++        (avbuf->buf.flags & V4L2_BUF_FLAG_ERROR) &&
++#ifdef V4L2_BUF_FLAG_LAST
++        !(avbuf->buf.flags & V4L2_BUF_FLAG_LAST) &&
++#endif
++        (V4L2_TYPE_IS_MULTIPLANAR(avbuf->buf.type) ?
++         avbuf->buf.m.planes[0].bytesused : avbuf->buf.bytesused) == 0) {
++        ret = ff_v4l2_buffer_enqueue(avbuf);
++        return ret < 0 ? ret : AVERROR(EAGAIN);
++    }
++
+     return ff_v4l2_buffer_buf_to_avframe(frame, avbuf);
+ }
+ 
+@@ -693,7 +767,18 @@ int ff_v4l2_context_get_format(V4L2Context* ctx, int probe)
  
  int ff_v4l2_context_set_format(V4L2Context* ctx)
  {
@@ -332,7 +372,7 @@ index be1df37..a87eefb 100644
  }
  
  void ff_v4l2_context_release(V4L2Context* ctx)
-@@ -729,6 +799,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -729,6 +814,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      req.count = ctx->num_buffers;
      req.memory = V4L2_MEMORY_MMAP;
      req.type = ctx->type;
@@ -341,7 +381,7 @@ index be1df37..a87eefb 100644
      ret = ioctl(s->fd, VIDIOC_REQBUFS, &req);
      if (ret < 0) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_REQBUFS failed: %s\n", ctx->name, strerror(errno));
-@@ -736,6 +808,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -736,6 +823,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      }
  
      ctx->num_buffers = req.count;
@@ -349,7 +389,7 @@ index be1df37..a87eefb 100644
      ctx->buffers = av_mallocz(ctx->num_buffers * sizeof(V4L2Buffer));
      if (!ctx->buffers) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s malloc enomem\n", ctx->name);
-@@ -746,9 +819,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -746,9 +834,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
          ctx->buffers[i].context = ctx;
          ret = ff_v4l2_buffer_initialize(&ctx->buffers[i], i);
          if (ret < 0) {
@@ -420,7 +460,7 @@ index 4ba33dc..b02a0a7 100644
      /* null frame/packet received */
      int draining;
 diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
-index aa2d759..370fb8a 100644
+index aa2d759..ae5264f 100644
 --- a/libavcodec/v4l2_m2m_dec.c
 +++ b/libavcodec/v4l2_m2m_dec.c
 @@ -54,6 +54,11 @@ static int v4l2_try_start(AVCodecContext *avctx)
@@ -454,3 +494,49 @@ index aa2d759..370fb8a 100644
      ret = ff_v4l2_m2m_create_context(priv, &s);
      if (ret < 0)
          return ret;
+@@ -220,6 +237,37 @@ static av_cold int v4l2_decode_close(AVCodecContext *avctx)
+     return ff_v4l2_m2m_codec_end(avctx->priv_data);
+ }
+ 
++static void v4l2_decode_flush(AVCodecContext *avctx)
++{
++    V4L2m2mPriv *priv = avctx->priv_data;
++    V4L2m2mContext *s = priv->context;
++    int i, ret;
++
++    if (!s || !s->wait_for_source_change || !s->output.streamon)
++        return;
++
++    /* mpv calls avcodec_flush_buffers() on seek. FFmpeg's v4l2m2m decoder
++     * otherwise leaves Iris's old reference picture and queued packets in
++     * the hardware session. V4L2 specifies OUTPUT STREAMOFF/ON for seek. */
++    ret = ff_v4l2_context_set_status(&s->output, VIDIOC_STREAMOFF);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "Iris HEVC seek: output STREAMOFF failed: %d\n", ret);
++        return;
++    }
++
++    for (i = 0; i < s->output.num_buffers; i++)
++        s->output.buffers[i].status = V4L2BUF_AVAILABLE;
++    av_packet_unref(&s->buf_pkt);
++    s->output.done = s->capture.done = 0;
++    s->draining = 0;
++
++    ret = ff_v4l2_context_set_status(&s->output, VIDIOC_STREAMON);
++    if (ret < 0)
++        av_log(avctx, AV_LOG_ERROR, "Iris HEVC seek: output STREAMON failed: %d\n", ret);
++    else
++        av_log(avctx, AV_LOG_INFO, "Iris HEVC decoder input restarted after seek\n");
++}
++
+ #define OFFSET(x) offsetof(V4L2m2mPriv, x)
+ #define FLAGS AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
+ 
+@@ -250,6 +298,7 @@ static const AVOption options[] = {
+         .init           = v4l2_decode_init, \
+         FF_CODEC_RECEIVE_FRAME_CB(v4l2_receive_frame), \
+         .close          = v4l2_decode_close, \
++        .flush          = v4l2_decode_flush, \
+         .bsfs           = bsf_name, \
+         .p.capabilities = AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_DELAY | AV_CODEC_CAP_AVOID_PROBING, \
+         .caps_internal  = FF_CODEC_CAP_NOT_INIT_THREADSAFE | \
