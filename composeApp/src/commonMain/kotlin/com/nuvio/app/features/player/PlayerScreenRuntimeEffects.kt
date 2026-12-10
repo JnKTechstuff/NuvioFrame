@@ -1,6 +1,8 @@
 package com.nuvio.app.features.player
 
 import com.nuvio.app.core.i18n.localizedSeasonEpisodeCode
+import com.nuvio.app.core.sync.AppForegroundMonitor
+import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.core.ui.LocalFold
@@ -53,6 +55,7 @@ import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
 import com.nuvio.app.features.watching.application.WatchingState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import nuvio.composeapp.generated.resources.*
@@ -503,6 +506,54 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
 @Composable
 private fun PlayerScreenRuntime.BindPlayerUiVisibilityEffects() {
     val folded = LocalFold.current != null
+
+    LaunchedEffect(playerController, activePlaybackKey) {
+        val controller = playerController ?: return@LaunchedEffect
+        var foreground = true
+        launch {
+            AppForegroundMonitor.events().collect { visibility ->
+                foreground = visibility == AppVisibility.Foreground
+            }
+        }
+        var lastPositionMs = playbackSnapshot.positionMs
+        var stalledForMs = 0L
+        while (true) {
+            delay(PlaybackStallWatchdogPolicy.SAMPLE_INTERVAL_MS)
+            val snapshot = playbackSnapshot
+            if (snapshot.positionMs != lastPositionMs) {
+                lastPositionMs = snapshot.positionMs
+                stalledForMs = 0L
+            } else {
+                stalledForMs += PlaybackStallWatchdogPolicy.SAMPLE_INTERVAL_MS
+            }
+            val decision = PlaybackStallWatchdogPolicy.evaluate(
+                PlaybackStallWatchdogPolicy.Sample(
+                    positionMs = snapshot.positionMs,
+                    bufferedPositionMs = snapshot.bufferedPositionMs,
+                    durationMs = snapshot.durationMs,
+                    isPlaying = snapshot.isPlaying,
+                    isLoading = snapshot.isLoading,
+                    isEnded = snapshot.isEnded,
+                    shouldPlay = shouldPlay,
+                    initialSeekApplied = initialSeekApplied,
+                    isScrubbing = isScrubbingTimeline,
+                    isForeground = foreground,
+                    hasError = errorMessage != null,
+                ),
+                stalledForMs = stalledForMs,
+            )
+            when (decision) {
+                PlaybackStallWatchdogPolicy.Decision.Reset -> stalledForMs = 0L
+                PlaybackStallWatchdogPolicy.Decision.Wait -> Unit
+                is PlaybackStallWatchdogPolicy.Decision.SeekTo -> {
+                    if (controller.trySeekTo(decision.positionMs)) {
+                        lastPositionMs = decision.positionMs
+                        stalledForMs = 0L
+                    }
+                }
+            }
+        }
+    }
 
     // The engine publishes a playback snapshot every 250ms. Reading the raw snapshot here
     // would restart these effects four times per second, so the state flags and the position
