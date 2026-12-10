@@ -41,11 +41,11 @@ internal object OpenXrRuntimeProbe {
             return
         }
 
-        val resource = OpenXrRuntimeProbe::class.java.getResourceAsStream("/native/linux/$name")
+        val resource = OpenXrRuntimeProbe::class.java.getResource("/native/linux/$name")
             ?: error("Native OpenXR probe is not packaged.")
         val extracted = DesktopCache.installVersionedResources(
             "native-player-bridge/linux",
-            mapOf(name to resource.use { it.readBytes() }),
+            mapOf(name to resource),
         ).resolve(name)
         System.load(extracted.toFile().absolutePath)
     }
