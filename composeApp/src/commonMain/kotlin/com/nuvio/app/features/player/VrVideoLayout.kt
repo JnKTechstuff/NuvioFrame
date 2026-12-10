@@ -35,7 +35,7 @@ internal fun detectVrVideoLayout(
 
     val hasVrMarker = text.containsToken("vr") || text.contains("virtual reality")
     val projection = when {
-        text.containsToken("fisheye") || text.contains("fish eye") -> VrProjection.FISHEYE
+        text.contains("fisheye") || text.contains("fish eye") -> VrProjection.FISHEYE
         text.containsToken("360") || text.contains("equirect") -> VrProjection.EQUIRECTANGULAR_360
         text.containsToken("180") -> VrProjection.EQUIRECTANGULAR_180
         hasVrMarker -> VrProjection.EQUIRECTANGULAR_180
