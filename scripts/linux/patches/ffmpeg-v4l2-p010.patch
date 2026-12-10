@@ -67,10 +67,18 @@ index 23474ee..3bfee28 100644
      avbuf->status = V4L2BUF_IN_DRIVER;
  
 diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
-index be1df37..4192407 100644
+index be1df37..5527a84 100644
 --- a/libavcodec/v4l2_context.c
 +++ b/libavcodec/v4l2_context.c
-@@ -192,6 +192,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -178,6 +178,7 @@ static int v4l2_handle_event(V4L2Context *ctx)
+ {
+     V4L2m2mContext *s = ctx_to_m2mctx(ctx);
+     struct v4l2_format cap_fmt = s->capture.format;
++    struct v4l2_fmtdesc desc = { 0 };
+     struct v4l2_event evt = { 0 };
+     int ret;
+ 
+@@ -192,6 +193,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return 0;
      }
  
@@ -79,7 +87,7 @@ index be1df37..4192407 100644
      if (evt.type != V4L2_EVENT_SOURCE_CHANGE)
          return 0;
  
-@@ -201,7 +203,24 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -201,7 +204,32 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return 0;
      }
  
@@ -91,6 +99,14 @@ index be1df37..4192407 100644
 +           av_fourcc2str(cap_fmt.fmt.pix_mp.pixelformat), cap_fmt.fmt.pix_mp.width,
 +           cap_fmt.fmt.pix_mp.height, cap_fmt.fmt.pix_mp.plane_fmt[0].sizeimage,
 +           cap_fmt.fmt.pix_mp.plane_fmt[0].bytesperline);
++
++    desc.type = s->capture.type;
++    while (desc.index < 32 && ioctl(s->fd, VIDIOC_ENUM_FMT, &desc) == 0) {
++        av_log(logger(ctx), AV_LOG_WARNING,
++               "STEAMFRAME_DIAG capture format option[%u]=%s\n",
++               desc.index, av_fourcc2str(desc.pixelformat));
++        desc.index++;
++    }
 +
 +    /* Qualcomm reports a compressed surface after parsing Main10 headers.
 +     * Request its linear 10-bit capture format before allocating buffers. */
@@ -105,7 +121,7 @@ index be1df37..4192407 100644
          s->capture.height = v4l2_get_height(&cap_fmt);
          s->capture.width = v4l2_get_width(&cap_fmt);
          s->capture.sample_aspect_ratio = v4l2_get_sar(&s->capture);
-@@ -212,6 +231,9 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -212,6 +240,9 @@ static int v4l2_handle_event(V4L2Context *ctx)
  
      s->reinit = 1;
  
@@ -115,7 +131,7 @@ index be1df37..4192407 100644
      if (s->avctx)
          ret = ff_set_dimensions(s->avctx, s->capture.width, s->capture.height);
      if (ret < 0)
-@@ -223,6 +245,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
+@@ -223,6 +254,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return AVERROR(EINVAL);
      }
  
@@ -124,7 +140,7 @@ index be1df37..4192407 100644
      /* reinit executed */
      return 1;
  }
-@@ -324,27 +348,8 @@ start:
+@@ -324,27 +357,8 @@ start:
          return NULL;
      }
  
@@ -154,7 +170,7 @@ index be1df37..4192407 100644
      if (pfd.revents & POLLPRI) {
          ret = v4l2_handle_event(ctx);
          if (ret < 0) {
-@@ -360,6 +365,21 @@ start:
+@@ -360,6 +374,21 @@ start:
          }
      }
  
@@ -176,7 +192,7 @@ index be1df37..4192407 100644
      /* 2. dequeue the buffer */
      if (pfd.revents & (POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM)) {
  
-@@ -484,6 +504,10 @@ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfm
+@@ -484,6 +513,10 @@ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfm
      ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_TRY_FMT, fmt);
      if (ret)
          return AVERROR(EINVAL);
@@ -187,7 +203,7 @@ index be1df37..4192407 100644
  
      return 0;
  }
-@@ -499,8 +523,10 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
+@@ -499,8 +532,10 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
  
      if (pixfmt != AV_PIX_FMT_NONE) {
          ret = v4l2_try_raw_format(ctx, pixfmt);
@@ -199,7 +215,27 @@ index be1df37..4192407 100644
      }
  
      for (;;) {
-@@ -729,6 +755,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -693,7 +728,18 @@ int ff_v4l2_context_get_format(V4L2Context* ctx, int probe)
+ 
+ int ff_v4l2_context_set_format(V4L2Context* ctx)
+ {
+-    return ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_S_FMT, &ctx->format);
++    int ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_S_FMT, &ctx->format);
++
++    if (!ret && ctx->av_codec_id == AV_CODEC_ID_RAWVIDEO &&
++        V4L2_TYPE_IS_MULTIPLANAR(ctx->type))
++        av_log(logger(ctx), AV_LOG_WARNING,
++               "STEAMFRAME_DIAG capture S_FMT fourcc=%s size=%ux%u image=%u stride=%u planes=%u\n",
++               av_fourcc2str(ctx->format.fmt.pix_mp.pixelformat),
++               ctx->format.fmt.pix_mp.width, ctx->format.fmt.pix_mp.height,
++               ctx->format.fmt.pix_mp.plane_fmt[0].sizeimage,
++               ctx->format.fmt.pix_mp.plane_fmt[0].bytesperline,
++               ctx->format.fmt.pix_mp.num_planes);
++    return ret;
+ }
+ 
+ void ff_v4l2_context_release(V4L2Context* ctx)
+@@ -729,6 +775,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      req.count = ctx->num_buffers;
      req.memory = V4L2_MEMORY_MMAP;
      req.type = ctx->type;
@@ -208,7 +244,7 @@ index be1df37..4192407 100644
      ret = ioctl(s->fd, VIDIOC_REQBUFS, &req);
      if (ret < 0) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_REQBUFS failed: %s\n", ctx->name, strerror(errno));
-@@ -736,6 +764,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -736,6 +784,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      }
  
      ctx->num_buffers = req.count;
@@ -216,7 +252,7 @@ index be1df37..4192407 100644
      ctx->buffers = av_mallocz(ctx->num_buffers * sizeof(V4L2Buffer));
      if (!ctx->buffers) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s malloc enomem\n", ctx->name);
-@@ -746,9 +775,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -746,9 +795,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
          ctx->buffers[i].context = ctx;
          ret = ff_v4l2_buffer_initialize(&ctx->buffers[i], i);
          if (ret < 0) {
