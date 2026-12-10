@@ -41,7 +41,6 @@ finish-args:
   - --persist=.java
   - --env=LD_LIBRARY_PATH=/app/lib:/app/lib64:/app/opt/Nuvio/lib
   - --env=NUVIO_MPV_HWDEC=v4l2m2m-copy,auto-safe
-  - --env=NUVIO_STEAMFRAME_DIAGNOSTICS=1
   - --env=XDG_DATA_DIRS=/app/share:/usr/share
   
 modules:
