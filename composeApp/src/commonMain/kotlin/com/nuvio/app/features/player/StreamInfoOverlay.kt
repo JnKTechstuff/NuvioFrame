@@ -298,7 +298,7 @@ internal fun rememberStreamInfoSections(
             stringResource(Res.string.stream_info_server) to serverPlayback,
         ),
     )
-    val video = if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null || mediaInfo.videoDecoder != null) {
+    val video = if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null || mediaInfo.videoDecoder != null || mediaInfo.vrLayout != null) {
         PlayerControlInfoSection(
             title = stringResource(Res.string.stream_info_section_video),
             items = items(
