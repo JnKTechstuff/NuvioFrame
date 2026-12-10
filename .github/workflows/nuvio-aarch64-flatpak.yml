@@ -121,44 +121,39 @@ jobs:
           test -d "${app_root}"
           test -x "${app_root}/bin/Nuvio" || test -x "${app_root}/bin/nuvio"
 
-      - name: Install Flatpak runtimes
-        run: |
-          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
-          sudo flatpak install -y --system flathub org.freedesktop.Platform.VAAPI.Intel//25.08 || true
-          sudo flatpak install -y --system flathub org.freedesktop.Platform.VAAPI.Nvidia//25.08 || true
-
-      - name: Build Flatpak
+      - name: Package native ARM64 Linux bundle
         shell: bash
         run: |
           set -euo pipefail
           app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/Nuvio"
-          mkdir -p flatpak
-          cp scripts/linux/nuvio-launcher.sh flatpak/nuvio-launcher.sh
-          cp scripts/linux/linux-shortcut-definition.sh flatpak/linux-shortcut-definition.sh
-          cp scripts/linux/com.nuvio.media.desktop.metainfo.xml flatpak/com.nuvio.media.desktop.metainfo.xml
-          chmod +x flatpak/nuvio-launcher.sh
-          sed -i "s|version=\"0.0.0\"|version=\"${RELEASE_VERSION}\"|" flatpak/com.nuvio.media.desktop.metainfo.xml
-          sed -i "s|date=\"1970-01-01\"|date=\"$(date -u +%F)\"|" flatpak/com.nuvio.media.desktop.metainfo.xml
-          cp scripts/linux/nuvio-flatpak.yml flatpak/nuvio-flatpak.yml
-          sed -i "s|\${app_root}|${app_root}|g" flatpak/nuvio-flatpak.yml
-          flatpak-builder --repo=flatpak-repo --force-clean flatpak-build flatpak/nuvio-flatpak.yml
-          flatpak build-bundle flatpak-repo "Nuvio-Linux-aarch64-${RELEASE_VERSION}.flatpak" com.nuvio.media.desktop
+          bundle_root="${RUNNER_TEMP}/Nuvio-Linux-aarch64"
+          archive="Nuvio-Linux-aarch64-${RELEASE_VERSION}.tar.gz"
+          test -d "${app_root}"
+          test -x "${app_root}/bin/Nuvio" || test -x "${app_root}/bin/nuvio"
+          rm -rf "${bundle_root}"
+          mkdir -p "${bundle_root}"
+          cp -a "${app_root}/." "${bundle_root}/"
+          cat > "${bundle_root}/README-STEAM-FRAME.md" <<'EOF'
+          # Nuvio native Linux ARM64
 
-      - name: Verify native bundle
-        shell: bash
-        run: |
-          set -euo pipefail
-          bundle="Nuvio-Linux-aarch64-${RELEASE_VERSION}.flatpak"
-          test -s "${bundle}"
-          file "${bundle}"
-          flatpak build-import-bundle flatpak-repo "${bundle}"
-          flatpak remote-info --show-metadata "file://${PWD}/flatpak-repo" com.nuvio.media.desktop >/dev/null || true
+          This bundle is built natively for aarch64 Linux and is intended for manual installation on Steam Frame.
 
-      - name: Upload Flatpak artifact
+          ## Install
+
+          Extract this directory on Steam Frame and run:
+
+              ./bin/Nuvio
+
+          If the executable is named `nuvio`, run `./bin/nuvio` instead.
+          EOF
+          tar -C "${RUNNER_TEMP}" -czf "${archive}" Nuvio-Linux-aarch64
+          test -s "${archive}"
+          file "${archive}"
+
+      - name: Upload native ARM64 bundle
         uses: actions/upload-artifact@v4
         with:
           name: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}
-          path: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.flatpak
+          path: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.tar.gz
           if-no-files-found: error
           retention-days: 30
