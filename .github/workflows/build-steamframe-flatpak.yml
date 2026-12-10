@@ -1,0 +1,62 @@
+name: Build Steam Frame (aarch64) Flatpak
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit to build (defaults to current ref)"
+        required: false
+        default: ""
+
+jobs:
+  build_steamframe_flatpak:
+    name: Linux aarch64 - Steam Frame Flatpak
+    runs-on: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Flatpak & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder python3-yaml
+
+      - name: Add Flathub remote & install GNOME 50 aarch64 runtime
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.gnome.Platform//50 org.gnome.Sdk//50
+
+      - name: Build NuvioDesktop release distribution
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :composeApp:packageReleaseDistributionForCurrentOS
+
+      - name: Derive Steam Frame Flatpak manifest
+        run: |
+          python3 scripts/linux/derive-steamframe-flatpak.py \
+            scripts/linux/nuvio-flatpak.yml \
+            scripts/linux/nuvio-flatpak-steamframe.yml
+
+      - name: Build aarch64 Flatpak bundle
+        run: |
+          APP_ID=$(python3 -c "import yaml; d=yaml.safe_load(open('scripts/linux/nuvio-flatpak-steamframe.yml')); print(d.get('id') or d.get('app-id'))")
+          flatpak-builder --user --force-clean --repo=flatpak-repo build-dir scripts/linux/nuvio-flatpak-steamframe.yml
+          flatpak build-bundle flatpak-repo Nuvio-Linux-aarch64-SteamFrame.flatpak "$APP_ID"
+
+      - name: Upload Steam Frame Flatpak artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nuvio-Linux-aarch64-SteamFrame
+          path: Nuvio-Linux-aarch64-SteamFrame.flatpak
