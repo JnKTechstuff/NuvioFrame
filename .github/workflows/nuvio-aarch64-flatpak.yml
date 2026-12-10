@@ -1,4 +1,4 @@
-name: Nuvio native Linux aarch64 bundle
+name: Native Linux ARM64 — playback feature build
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   build:
-    name: Native Linux arm64 Flatpak
+    name: Native Linux ARM64 playback feature build
     runs-on: ubuntu-24.04-arm
     env:
       RELEASE_VERSION: ${{ inputs.version || '0.1.42-aarch64-pr' }}
@@ -157,7 +157,7 @@ jobs:
       - name: Upload native ARM64 bundle
         uses: actions/upload-artifact@v4
         with:
-          name: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}
+          name: Nuvio-native-Linux-arm64-features-${{ inputs.version || '0.1.42-aarch64-pr' }}
           path: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.tar.gz
           if-no-files-found: error
           retention-days: 30
