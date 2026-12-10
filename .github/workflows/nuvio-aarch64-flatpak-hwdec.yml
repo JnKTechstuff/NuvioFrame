@@ -1,7 +1,7 @@
 name: Steam Frame Flatpak — hardware decode test
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: nuvio-arm64-active
   cancel-in-progress: true
 
 on:
