@@ -32,7 +32,7 @@ def main() -> None:
         finish_args.append("--device=all")
     manifest["finish-args"] = finish_args
 
-    # 3. Disable CUDA and VDPAU when building libmpv (using valid mpv meson options)
+    # 3. Disable CUDA and VDPAU when building libmpv (valid mpv meson options)
     def patch_modules(modules):
         if not isinstance(modules, list):
             return
