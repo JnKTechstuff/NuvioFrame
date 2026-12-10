@@ -31,10 +31,21 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Flatpak runtimes & builder downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/flatpak
+            .flatpak-builder/downloads
+            .flatpak-builder/cache
+          key: flatpak-arm64-gnome50-${{ hashFiles('scripts/linux/nuvio-flatpak.yml') }}
+          restore-keys: |
+            flatpak-arm64-gnome50-
+
       - name: Install Flatpak & native player_bridge dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             build-essential \
             pkg-config \
             flatpak \
@@ -47,13 +58,15 @@ jobs:
             libxcomposite-dev \
             libxext-dev
 
-      - name: Add Flathub remote & install GNOME 50 aarch64 runtime
+      - name: Add Flathub remote
         run: |
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.gnome.Platform//50 org.gnome.Sdk//50
 
       - name: Build NuvioDesktop Linux distributable
         run: |
+          if [ ! -f local.properties ]; then
+            echo "sdk.dir=$ANDROID_HOME" > local.properties
+          fi
           chmod +x ./gradlew
           ./gradlew :composeApp:createReleaseDistributable
 
