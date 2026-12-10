@@ -1,80 +1,25 @@
-<div align="center">
+# NuvioFrame
 
-  <img src="https://nuvio.tv/assets/nuvio-app-logo-wordmark.webp" alt="Nuvio" width="320" />
+NuvioFrame is a [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop) fork for the Valve Steam Frame. It keeps the desktop app's library and playback experience while adding a native Linux ARM64 Flatpak and Steam Frame specific playback support. This is a tester build, not a published Steam app.
 
-  <p>
-    A free, open-source media app for Windows, macOS, and Linux.
-    <br />
-    Bring your own sources. Nuvio turns them into a library with artwork, ratings, subtitles, and your place saved on every screen.
-  </p>
+## Steam Frame baseline
 
-  [Website](https://nuvio.tv) · [GitHub releases](https://github.com/NuvioMedia/NuvioDesktop/releases/latest) · [Support Nuvio](https://nuvio.tv/support)
+- Native ARM64 Linux build; no Android player stack or live architecture translation.
+- Qualcomm Iris hardware video decoding through V4L2 M2M when the stream is supported.
+- Vulkan X11 rendering preferred on ARM64, with EGL as an initialization fallback. A Steam Frame test of 4K HEVC playback with Vulkan and hardware decoding reported no headset lag; the packaged default still needs device confirmation.
+- Detailed playback diagnostics are opt-in so their sampling does not burden normal playback.
 
-</div>
-
-## ⚠️ Alpha Software - Slow Development - Testers Only
-
-Nuvio Desktop is currently in alpha and is intended only for testers. It is under development and is not suitable for daily use.
-
-Expect breaking changes with every update. Features, settings, stored data, and compatibility may change or stop working without notice. Do not rely on this build as your primary media app, and report any issues you encounter during testing.
-
-## Get Nuvio Desktop
-
-Download the latest build from [GitHub Releases](https://github.com/NuvioMedia/NuvioDesktop/releases/latest).
-
-- Windows: MSI installer
-- macOS: DMG installer
-- Linux: DEB, RPM, Flatpak, or AppImage
-
-## Build from source
+Download the latest successful artifact from [Steam Frame ARM64 Flatpak — clean playback baseline](https://github.com/JnKTechstuff/NuvioFrame/actions/workflows/nuvio-aarch64-flatpak.yml). Extract the ZIP and install the `.flatpak` on the headset:
 
 ```bash
-git clone https://github.com/NuvioMedia/NuvioDesktop.git
-cd NuvioDesktop
+flatpak install --user ./Nuvio-SteamFrame-Linux-aarch64-*.flatpak
+flatpak run com.nuvio.media.desktop
 ```
 
-### Run the app
+For a short diagnostic session, launch with `flatpak run --env=NUVIO_STEAMFRAME_DIAGNOSTICS=1 com.nuvio.media.desktop`. The log is at `~/.var/app/com.nuvio.media.desktop/data/nuvio/steamframe-hwdec.log`. It can contain playback metadata, so review it before sharing publicly.
 
-```bash
-./gradlew :composeApp:run
-```
+## Project direction
 
-On Windows PowerShell:
+The current priority is a stable Steam Frame baseline. A separate branch, `codex/steamframe-vr-playback`, is being developed for native OpenXR immersive playback of VR video. Its existing layout detection and runtime probe are preparation; immersive rendering is not yet available. Playback enhancements live separately in `codex/steamframe-playback-features`. These branches will be tested before integration.
 
-```powershell
-.\gradlew.bat :composeApp:run
-```
-
-### Package the app
-
-Build a release package for the current host:
-
-```bash
-./gradlew :composeApp:packageReleaseDistributionForCurrentOS
-```
-
-For platform-specific packaging:
-
-Windows PowerShell:
-
-```powershell
-.\gradlew.bat :composeApp:packageReleaseMsi --rerun-tasks
-```
-
-macOS:
-
-```bash
-./scripts/build-macos-release-dmgs.sh --package-only
-```
-
-Linux:
-
-```bash
-./gradlew :composeApp:packageReleaseDeb
-```
-
-The shared app is built with Kotlin Multiplatform and Compose Multiplatform.
-
-## License
-
-[GNU General Public License v3.0](./LICENSE)
+NuvioFrame is a fork of Nuvio Desktop, built with Kotlin Multiplatform and Compose Multiplatform. For other desktop platforms and upstream releases, see the [original project](https://github.com/NuvioMedia/NuvioDesktop). Source code remains under [GPL-3.0](./LICENSE).
