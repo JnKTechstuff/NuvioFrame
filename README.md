@@ -1,25 +1,56 @@
+<div align="center">
+
+<img src="https://nuvio.tv/assets/nuvio-app-logo-wordmark.webp" alt="Nuvio" width="250" />
+
 # NuvioFrame
 
-NuvioFrame is a [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop) fork for the Valve Steam Frame. It keeps the desktop app's library and playback experience while adding a native Linux ARM64 Flatpak and Steam Frame specific playback support. This is a tester build, not a published Steam app.
+**Your media library, built for Steam Frame.**
 
-## Steam Frame baseline
+An unofficial [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop) fork focused on native ARM64 playback and an immersive VR video experience.
 
-- Native ARM64 Linux build; no Android player stack or live architecture translation.
-- Qualcomm Iris hardware video decoding through V4L2 M2M when the stream is supported.
-- Vulkan X11 rendering preferred on ARM64, with EGL as an initialization fallback. A Steam Frame test of 4K HEVC playback with Vulkan and hardware decoding reported no headset lag; the packaged default still needs device confirmation.
-- Detailed playback diagnostics are opt-in so their sampling does not burden normal playback.
+[![Platform](https://img.shields.io/badge/platform-Steam%20Frame-1b2838?style=flat-square)](https://partner.steamgames.com/doc/steamhardware/steamframe)
+[![Architecture](https://img.shields.io/badge/Linux-ARM64-1793d1?style=flat-square)](https://github.com/JnKTechstuff/NuvioFrame)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](./LICENSE)
 
-Download the latest successful artifact from [Steam Frame ARM64 Flatpak — clean playback baseline](https://github.com/JnKTechstuff/NuvioFrame/actions/workflows/nuvio-aarch64-flatpak.yml). Extract the ZIP and install the `.flatpak` on the headset:
+[Features](#what-makes-nuvioframe-different) · [VR playback](#vr-playback) · [Install](#install) · [Upstream](#upstream-and-license)
+
+</div>
+
+> **Early test build.** The native flat player is available for testing. Immersive VR playback is in development and is not yet part of a usable release.
+
+## What makes NuvioFrame different
+
+| Feature | Status | What it does |
+| --- | --- | --- |
+| **Native Steam Frame build** | Testing | Runs as a Linux ARM64 Flatpak on the headset, without Android or live CPU architecture translation. |
+| **Hardware video decoding** | Testing | Uses the Snapdragon's Qualcomm Iris decoder through V4L2 M2M for supported streams. |
+| **Vulkan playback** | Testing | Prefers Vulkan rendering on Steam Frame. A 4K HEVC headset test with hardware decoding reported smooth playback. |
+| **Bring your own sources** | Available from Nuvio Desktop | Browse your media with artwork, subtitles, playback controls, and saved progress. |
+| **Immersive VR video** | In development | Native OpenXR playback for 180° and 360° video, with mono and stereo layouts. |
+
+## VR playback
+
+NuvioFrame's main goal is to make video feel at home in the Steam Frame headset. The VR player is being built as a **native Linux OpenXR experience**. The first target is head-tracked 180° and 360° playback; stereo side-by-side and top-bottom layouts follow the same native path.
+
+The current VR work detects video layouts and checks for an OpenXR runtime. It does **not** yet display video immersively. Until the VR player is ready, media plays on the existing flat screen.
+
+## Install
+
+Public releases are not available yet. Test Flatpaks are shared during development; a release download will be added here once the Steam Frame baseline is confirmed.
+
+After obtaining a NuvioFrame `.flatpak` file, install and launch it on the headset in Desktop Mode:
 
 ```bash
 flatpak install --user ./Nuvio-SteamFrame-Linux-aarch64-*.flatpak
 flatpak run com.nuvio.media.desktop
 ```
 
-For a short diagnostic session, launch with `flatpak run --env=NUVIO_STEAMFRAME_DIAGNOSTICS=1 com.nuvio.media.desktop`. The log is at `~/.var/app/com.nuvio.media.desktop/data/nuvio/steamframe-hwdec.log`. It can contain playback metadata, so review it before sharing publicly.
+The Flatpak uses the existing Nuvio Desktop application ID while this fork is being prepared. It may replace another installation with the same ID.
 
-## Project direction
+## Upstream and license
 
-The current priority is a stable Steam Frame baseline. A separate branch, `codex/steamframe-vr-playback`, is being developed for native OpenXR immersive playback of VR video. Its existing layout detection and runtime probe are preparation; immersive rendering is not yet available. Playback enhancements live separately in `codex/steamframe-playback-features`. These branches will be tested before integration.
+NuvioFrame is an **unofficial fork** of [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop). It is not affiliated with or supported by the upstream Nuvio team. Please report fork-specific problems in [this repository](https://github.com/JnKTechstuff/NuvioFrame/issues).
 
-NuvioFrame is a fork of Nuvio Desktop, built with Kotlin Multiplatform and Compose Multiplatform. For other desktop platforms and upstream releases, see the [original project](https://github.com/NuvioMedia/NuvioDesktop). Source code remains under [GPL-3.0](./LICENSE).
+NuvioFrame does not provide media or streaming sources. Bring content you are permitted to play.
+
+Licensed under [GPL-3.0](./LICENSE).
