@@ -1,8 +1,16 @@
 diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
-index 23474ee..7c02631 100644
+index 23474ee..3bfee28 100644
 --- a/libavcodec/v4l2_buffers.c
 +++ b/libavcodec/v4l2_buffers.c
-@@ -314,6 +314,7 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
+@@ -21,6 +21,7 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
++#include <inttypes.h>
+ #include <linux/videodev2.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+@@ -314,6 +315,7 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
      switch (avbuf->context->av_pix_fmt) {
      case AV_PIX_FMT_NV12:
      case AV_PIX_FMT_NV21:
@@ -10,6 +18,53 @@ index 23474ee..7c02631 100644
          if (avbuf->num_planes > 1)
              break;
          frame->linesize[1] = avbuf->plane_info[0].bytesperline;
+@@ -442,7 +444,13 @@ int ff_v4l2_buffer_buf_to_avframe(AVFrame *frame, V4L2Buffer *avbuf)
+ 
+     /* 3. report errors upstream */
+     if (avbuf->buf.flags & V4L2_BUF_FLAG_ERROR) {
+-        av_log(logger(avbuf), AV_LOG_ERROR, "%s: driver decode error\n", avbuf->context->name);
++        av_log(logger(avbuf), AV_LOG_ERROR,
++               "%s: driver decode error index=%u sequence=%u flags=0x%x planes=%u bytesused=%u pts=%" PRId64 "\n",
++               avbuf->context->name, avbuf->buf.index, avbuf->buf.sequence,
++               avbuf->buf.flags, avbuf->num_planes,
++               V4L2_TYPE_IS_MULTIPLANAR(avbuf->buf.type) ?
++                   avbuf->buf.m.planes[0].bytesused : avbuf->buf.bytesused,
++               frame->pts);
+         frame->decode_error_flags |= FF_DECODE_ERROR_INVALID_BITSTREAM;
+     }
+ 
+@@ -505,8 +513,13 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
+     }
+ 
+     ret = ioctl(buf_to_m2mctx(avbuf)->fd, VIDIOC_QUERYBUF, &avbuf->buf);
+-    if (ret < 0)
+-        return AVERROR(errno);
++    if (ret < 0) {
++        const int err = errno;
++        av_log(logger(avbuf), AV_LOG_ERROR,
++               "STEAMFRAME_DIAG VIDIOC_QUERYBUF failed queue=%s type=%u index=%d errno=%d\n",
++               ctx->name, ctx->type, index, err);
++        return AVERROR(err);
++    }
+ 
+     if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
+         avbuf->num_planes = 0;
+@@ -564,8 +577,14 @@ int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf)
+     avbuf->buf.flags = avbuf->flags;
+ 
+     ret = ioctl(buf_to_m2mctx(avbuf)->fd, VIDIOC_QBUF, &avbuf->buf);
+-    if (ret < 0)
+-        return AVERROR(errno);
++    if (ret < 0) {
++        const int err = errno;
++        av_log(logger(avbuf), AV_LOG_ERROR,
++               "STEAMFRAME_DIAG VIDIOC_QBUF failed queue=%s type=%u index=%u planes=%u errno=%d\n",
++               avbuf->context->name, avbuf->buf.type, avbuf->buf.index,
++               avbuf->buf.length, err);
++        return AVERROR(err);
++    }
+ 
+     avbuf->status = V4L2BUF_IN_DRIVER;
 diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
 index be1df37..54e6d47 100644
 --- a/libavcodec/v4l2_context.c
