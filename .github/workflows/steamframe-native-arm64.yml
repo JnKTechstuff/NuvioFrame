@@ -141,6 +141,15 @@ jobs:
           rm -rf "${bundle_root}"
           mkdir -p "${bundle_root}"
           cp -a "${app_root}/." "${bundle_root}/"
+          native_dir="${bundle_root}/native/linux"
+          if [ -f /usr/lib/aarch64-linux-gnu/libopenxr_loader.so.1 ]; then
+            cp -L /usr/lib/aarch64-linux-gnu/libopenxr_loader.so.1 "${native_dir}/libopenxr_loader.so.1"
+            ln -sf libopenxr_loader.so.1 "${native_dir}/libopenxr_loader.so"
+            patchelf --set-rpath '$ORIGIN' "${native_dir}/libnuvio_openxr_probe.so"
+          else
+            echo "OpenXR loader library missing from ARM64 build environment" >&2
+            exit 1
+          fi
           cat > "${bundle_root}/README-STEAM-FRAME.md" <<'EOF'
           # Nuvio native Linux ARM64
 
