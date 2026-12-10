@@ -16,7 +16,7 @@ An unofficial [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop) fork f
 
 </div>
 
-> **Early test build.** The native flat player is available for testing. Immersive VR playback is in development and is not yet part of a usable release.
+> **Early test build.** The native flat player is available for testing. Immersive VR playback is in development and is not yet part of a usable release. This project was developed using OpenAI Codex, it is not natively developed so take that for what you will. I do know how to code moderately well but this is not happening on this project!
 
 ## What makes NuvioFrame different
 
