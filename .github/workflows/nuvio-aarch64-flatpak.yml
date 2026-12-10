@@ -1,0 +1,125 @@
+name: Nuvio aarch64 Flatpak
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version label for the test bundle
+        required: false
+        default: 0.1.42-aarch64
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Native Linux arm64 Flatpak
+    runs-on: ubuntu-24.04-arm
+    environment: desktop-release
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+      RELEASE_VERSION: ${{ inputs.version }}
+
+    steps:
+      - name: Check out NuvioFrame
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Check runner architecture
+        run: |
+          test "$(uname -m)" = "aarch64"
+          git lfs pull --include="composeApp/src/desktopMain/native/linux/**" --exclude=""
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y             build-essential cmake ninja-build pkg-config libssl-dev             flatpak flatpak-builder desktop-file-utils
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure desktop runtime
+        run: bash ./scripts/linux/configure-desktop-runtime.sh
+
+      - name: Build the ARM64 Nuvio engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/NuvioMedia/nuvio-engine.git "${RUNNER_TEMP}/nuvio-engine"
+          cmake -S "${RUNNER_TEMP}/nuvio-engine"             -B "${RUNNER_TEMP}/nuvio-engine-build"             -G Ninja             -DCMAKE_BUILD_TYPE=Release             -DNUVIO_ENGINE_BUILD_SHARED=ON             -DNUVIO_ENGINE_ENABLE_LIBTORRENT=ON             -DNUVIO_ENGINE_BUILD_TESTS=OFF             -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/nuvio-engine-install"
+          cmake --build "${RUNNER_TEMP}/nuvio-engine-build" --parallel
+          cmake --install "${RUNNER_TEMP}/nuvio-engine-build"
+          install -Dm755             "${RUNNER_TEMP}/nuvio-engine-install/lib/libnuvio_engine.so"             composeApp/src/desktopMain/native/linux/engine/libnuvio_engine.so
+
+      - name: Enable aarch64 desktop engine loading
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("composeApp/src/desktopMain/kotlin/com/nuvio/app/features/p2p/DesktopEngineLibrary.kt")
+          s = p.read_text()
+          old = 'architecture !in setOf("amd64", "x86_64", "x64")'
+          new = 'architecture !in setOf("amd64", "x86_64", "x64", "aarch64", "arm64")'
+          if old not in s:
+              raise SystemExit("Expected x86_64 architecture gate was not found")
+          p.write_text(s.replace(old, new))
+          PY
+
+      - name: Build the ARM64 desktop bundle
+        shell: bash
+        run: |
+          ./gradlew             :composeApp:createReleaseDistributable             -Pcompose.desktop.packaging.checkJdkVendor=false             --no-configuration-cache             --no-daemon             --stacktrace
+          app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/Nuvio"
+          test -d "${app_root}"
+          test -x "${app_root}/bin/Nuvio" || test -x "${app_root}/bin/nuvio"
+
+      - name: Install Flatpak runtimes
+        run: |
+          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --system flathub org.gnome.Platform//50 org.gnome.Sdk//50
+          sudo flatpak install -y --system flathub org.freedesktop.Platform.VAAPI.Intel//25.08 || true
+          sudo flatpak install -y --system flathub org.freedesktop.Platform.VAAPI.Nvidia//25.08 || true
+
+      - name: Build Flatpak
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_root="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/app/Nuvio"
+          mkdir -p flatpak
+          cp scripts/linux/nuvio-launcher.sh flatpak/nuvio-launcher.sh
+          cp scripts/linux/linux-shortcut-definition.sh flatpak/linux-shortcut-definition.sh
+          cp scripts/linux/com.nuvio.media.desktop.metainfo.xml flatpak/com.nuvio.media.desktop.metainfo.xml
+          chmod +x flatpak/nuvio-launcher.sh
+          sed -i "s|version=\"0.0.0\"|version=\"${RELEASE_VERSION}\"|" flatpak/com.nuvio.media.desktop.metainfo.xml
+          sed -i "s|date=\"1970-01-01\"|date=\"$(date -u +%F)\"|" flatpak/com.nuvio.media.desktop.metainfo.xml
+          cp scripts/linux/nuvio-flatpak.yml flatpak/nuvio-flatpak.yml
+          sed -i "s|\${app_root}|${app_root}|g" flatpak/nuvio-flatpak.yml
+          flatpak-builder --repo=flatpak-repo --force-clean flatpak-build flatpak/nuvio-flatpak.yml
+          flatpak build-bundle flatpak-repo "Nuvio-Linux-aarch64-${RELEASE_VERSION}.flatpak" com.nuvio.media.desktop
+
+      - name: Verify native bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="Nuvio-Linux-aarch64-${RELEASE_VERSION}.flatpak"
+          test -s "${bundle}"
+          file "${bundle}"
+          flatpak build-import-bundle flatpak-repo "${bundle}"
+          flatpak remote-info --show-metadata "file://${PWD}/flatpak-repo" com.nuvio.media.desktop >/dev/null || true
+
+      - name: Upload Flatpak artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nuvio-Linux-aarch64-${{ inputs.version }}
+          path: Nuvio-Linux-aarch64-${{ inputs.version }}.flatpak
+          if-no-files-found: error
+          retention-days: 30
