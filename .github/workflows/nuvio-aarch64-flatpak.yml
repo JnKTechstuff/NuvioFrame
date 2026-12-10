@@ -114,6 +114,11 @@ jobs:
           p.write_text(s.replace(old, new))
           PY
 
+      - name: Run playback unit tests
+        shell: bash
+        run: |
+          ./gradlew :composeApp:desktopTest --no-configuration-cache --no-daemon --stacktrace
+
       - name: Build the ARM64 desktop bundle
         shell: bash
         run: |
