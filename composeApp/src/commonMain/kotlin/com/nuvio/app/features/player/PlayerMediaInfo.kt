@@ -6,6 +6,8 @@ data class PlayerMediaInfo(
     val videoHeight: Int? = null,
     val videoFrameRate: Float? = null,
     val videoBitrate: Int? = null,
+    val videoDecoder: String? = null,
+    val vrLayout: VrVideoLayout? = null,
     val audioCodec: String? = null,
     val audioChannels: Int? = null,
     val audioSampleRate: Int? = null,
@@ -14,13 +16,18 @@ data class PlayerMediaInfo(
     val bitDepth: Int? = null,
 )
 
-internal fun mpvMediaInfo(property: (String) -> String?): PlayerMediaInfo =
-    PlayerMediaInfo(
+internal fun mpvMediaInfo(property: (String) -> String?): PlayerMediaInfo {
+    val videoWidth = property("video-params/w")?.toIntOrNull()?.takeIf { it > 0 }
+    val videoHeight = property("video-params/h")?.toIntOrNull()?.takeIf { it > 0 }
+    val videoLabel = property("filename") ?: property("path")
+    return PlayerMediaInfo(
         videoCodec = property("current-tracks/video/codec")?.let(::mpvCodecLabel),
         videoWidth = property("video-params/w")?.toIntOrNull()?.takeIf { it > 0 },
         videoHeight = property("video-params/h")?.toIntOrNull()?.takeIf { it > 0 },
         videoFrameRate = property("container-fps")?.toFloatOrNull()?.takeIf { it > 0f },
         videoBitrate = property("video-bitrate")?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 },
+        videoDecoder = mpvDecoderDiagnostics(property),
+        vrLayout = detectVrVideoLayout(videoLabel, videoWidth, videoHeight),
         audioCodec = property("current-tracks/audio/codec")?.let(::mpvCodecLabel),
         audioChannels = property("audio-params/channel-count")?.toIntOrNull()?.takeIf { it > 0 },
         audioSampleRate = property("audio-params/samplerate")?.toIntOrNull()?.takeIf { it > 0 },
