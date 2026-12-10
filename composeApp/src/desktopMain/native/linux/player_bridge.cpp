@@ -2210,6 +2210,9 @@ void appendPlaybackMetrics(mpv_handle *mpv) {
 
     const std::string line =
         "playback metrics: sample-window-ms=250 time=" + diagnosticProperty(mpv, "playback-time") +
+        " paused=" + diagnosticProperty(mpv, "pause") +
+        " video-sync=" + diagnosticProperty(mpv, "options/video-sync") +
+        " interpolation=" + diagnosticProperty(mpv, "options/interpolation") +
         " hwdec=" + diagnosticProperty(mpv, "hwdec-current") +
         " hwdec-interop=" + diagnosticProperty(mpv, "hwdec-interop") +
         " hwdec-option=" + diagnosticProperty(mpv, "hwdec") +
@@ -2260,6 +2263,9 @@ void appendUiPacingMetrics(Player *player, int64_t nowUs) {
     line.setf(std::ios::fixed);
     line.precision(2);
     line << "window-ms=" << ms(elapsedUs)
+         << " overlay-active=" << (player->overlayActive ? "yes" : "no")
+         << " overlay-pushed=" << (player->overlayPushed ? "yes" : "no")
+         << " snapshot-in-flight=" << (player->snapInFlight ? "yes" : "no")
          << " overlay-ticks=" << player->uiCompositeTickCount
          << " overlay-tick-gap-avg-ms="
          << (player->uiCompositeTickCount ? ms(player->uiCompositeGapSumUs) / player->uiCompositeTickCount : 0.0)
@@ -2330,7 +2336,12 @@ void runEventLoop(Player *player) {
         mpv_event *event = mpv_wait_event(player->mpv, 0.05);
         const auto now = std::chrono::steady_clock::now();
         if (now >= nextMetrics) {
+            const auto metricsStart = std::chrono::steady_clock::now();
             appendPlaybackMetrics(player->mpv);
+            const auto metricsMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - metricsStart).count();
+            if (metricsMs >= 16) appendHardwareDiagnosticLine(
+                "warn", "nuvio-metrics", "metrics-call-duration-ms=" + std::to_string(metricsMs));
             nextMetrics = now + std::chrono::milliseconds(250);
         }
         if (!event || event->event_id == MPV_EVENT_NONE) continue;
