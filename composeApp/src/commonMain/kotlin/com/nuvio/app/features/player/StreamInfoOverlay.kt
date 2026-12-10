@@ -94,10 +94,11 @@ internal fun StreamInfoOverlay(
                 }
             }
 
-            if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null) {
+            if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null || mediaInfo.videoDecoder != null) {
                 StreamInfoSection(stringResource(Res.string.stream_info_section_video)) {
                     StreamInfoRow {
                         StreamInfoItem(stringResource(Res.string.stream_info_codec), mediaInfo.videoCodec)
+                        StreamInfoItem(stringResource(Res.string.stream_info_decoder), mediaInfo.videoDecoder)
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_resolution),
                             if (mediaInfo.videoWidth != null && mediaInfo.videoHeight != null) {
@@ -295,11 +296,12 @@ internal fun rememberStreamInfoSections(
             stringResource(Res.string.stream_info_server) to serverPlayback,
         ),
     )
-    val video = if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null) {
+    val video = if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null || mediaInfo.videoDecoder != null) {
         PlayerControlInfoSection(
             title = stringResource(Res.string.stream_info_section_video),
             items = items(
                 stringResource(Res.string.stream_info_codec) to mediaInfo.videoCodec,
+                stringResource(Res.string.stream_info_decoder) to mediaInfo.videoDecoder,
                 stringResource(Res.string.stream_info_resolution) to
                     if (mediaInfo.videoWidth != null && mediaInfo.videoHeight != null) {
                         formatResolution(mediaInfo.videoWidth, mediaInfo.videoHeight)
