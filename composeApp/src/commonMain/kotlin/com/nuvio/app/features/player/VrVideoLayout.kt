@@ -64,7 +64,7 @@ internal fun detectVrVideoLayout(
 }
 
 private fun String.containsToken(token: String): Boolean =
-    Regex("(^|[^a-z0-9])\${Regex.escape(token)}([^a-z0-9]|\$)").containsMatchIn(this)
+    Regex("(^|[^a-z0-9])${Regex.escape(token)}([^a-z0-9]|$)").containsMatchIn(this)
 
 private fun String.containsAnyToken(vararg tokens: String): Boolean =
     tokens.any { token -> containsToken(token) }
