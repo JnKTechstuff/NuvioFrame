@@ -99,7 +99,6 @@ internal fun StreamInfoOverlay(
                     StreamInfoRow {
                         StreamInfoItem(stringResource(Res.string.stream_info_codec), mediaInfo.videoCodec)
                         StreamInfoItem(stringResource(Res.string.stream_info_decoder), mediaInfo.videoDecoder)
-                        StreamInfoItem(stringResource(Res.string.stream_info_decoder), mediaInfo.videoDecoder)
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_resolution),
                             if (mediaInfo.videoWidth != null && mediaInfo.videoHeight != null) {
@@ -302,6 +301,7 @@ internal fun rememberStreamInfoSections(
             title = stringResource(Res.string.stream_info_section_video),
             items = items(
                 stringResource(Res.string.stream_info_codec) to mediaInfo.videoCodec,
+                stringResource(Res.string.stream_info_decoder) to mediaInfo.videoDecoder,
                 stringResource(Res.string.stream_info_resolution) to
                     if (mediaInfo.videoWidth != null && mediaInfo.videoHeight != null) {
                         formatResolution(mediaInfo.videoWidth, mediaInfo.videoHeight)
