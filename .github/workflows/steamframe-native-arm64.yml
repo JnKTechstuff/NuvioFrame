@@ -144,7 +144,9 @@ jobs:
           cat > "${bundle_root}/README-STEAM-FRAME.md" <<'EOF'
           # Nuvio native Linux ARM64
 
-          This bundle is built natively for aarch64 Linux and is intended for manual installation on Steam Frame. It is not a Flatpak and does not require a Flatpak runtime.\n\nThe ARM64 Linux player prefers Qualcomm V4L2 hardware decoding and safely falls back to mpv's software path when unavailable.
+          This bundle is built natively for aarch64 Linux and is intended for manual installation on Steam Frame. It is not a Flatpak and does not require a Flatpak runtime.
+          
+          The ARM64 Linux player prefers Qualcomm V4L2 hardware decoding and safely falls back to mpv's software path when unavailable.
 
           ## Install
 
