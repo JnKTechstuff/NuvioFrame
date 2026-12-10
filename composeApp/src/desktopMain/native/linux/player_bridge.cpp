@@ -2631,13 +2631,10 @@ JNIEXPORT jlong JNICALL NP(create)(
         }
     };
 
-    // Attempt 1: x11egl — the proven path on Mesa (Intel/AMD). Attempt 2: x11vk —
-    // NVIDIA's proprietary EGL refuses to make a context current on the foreign
-    // AWT window (mpv_initialize fails via force-window=immediate), while Vulkan
-    // embeds fine there; its native hwdec interop corrupts frames on NVIDIA, so
-    // the retry pairs it with copy-back NVDEC (harmless elsewhere: unavailable
-    // hwdec just falls back to software). NUVIO_MPV_GPU_CONTEXT / NUVIO_MPV_HWDEC
-    // env overrides pin a single attempt for testing.
+    // Steam Frame device testing showed smooth 4K HEVC playback with the X11
+    // Vulkan context and V4L2 copy-back decoding. Keep EGL as the ARM64 fallback;
+    // other Linux architectures retain their existing EGL-first preference.
+    // NUVIO_MPV_GPU_CONTEXT pins a single context for troubleshooting.
     const char *gpuCtxEnv = getenv("NUVIO_MPV_GPU_CONTEXT");
     const char *hwdecEnv = getenv("NUVIO_MPV_HWDEC");
     bool ctxPinned = gpuCtxEnv && *gpuCtxEnv;
@@ -2646,13 +2643,17 @@ JNIEXPORT jlong JNICALL NP(create)(
     // copy-back path first, then let mpv safely fall back if this stream or
     // runtime does not expose a compatible V4L2 decoder.
     const char *nativeHwdec = "v4l2m2m-copy,auto-safe";
+    const char *preferredGpuCtx = "x11vk";
+    const char *fallbackGpuCtx = "x11egl";
 #else
     const char *nativeHwdec = "auto";
+    const char *preferredGpuCtx = "x11egl";
+    const char *fallbackGpuCtx = "x11vk";
 #endif
     struct Attempt { const char *ctx; const char *hwdec; };
     Attempt attempts[2] = {
-        {ctxPinned ? gpuCtxEnv : "x11egl", (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec},
-        {"x11vk", (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec},
+        {ctxPinned ? gpuCtxEnv : preferredGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec},
+        {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec},
     };
     int nAttempts = ctxPinned ? 1 : 2;
     int initResult = MPV_ERROR_GENERIC;
