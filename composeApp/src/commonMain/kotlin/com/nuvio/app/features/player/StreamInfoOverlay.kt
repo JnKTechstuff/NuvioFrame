@@ -94,10 +94,13 @@ internal fun StreamInfoOverlay(
                 }
             }
 
-            if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null) {
+            if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null || mediaInfo.videoDecoder != null || mediaInfo.vrLayout != null) {
                 StreamInfoSection(stringResource(Res.string.stream_info_section_video)) {
                     StreamInfoRow {
                         StreamInfoItem(stringResource(Res.string.stream_info_codec), mediaInfo.videoCodec)
+                        StreamInfoItem(stringResource(Res.string.stream_info_decoder), mediaInfo.videoDecoder)
+                        StreamInfoItem(stringResource(Res.string.stream_info_projection), mediaInfo.vrLayout?.projection?.label)
+                        StreamInfoItem(stringResource(Res.string.stream_info_stereo), mediaInfo.vrLayout?.stereo?.label)
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_resolution),
                             if (mediaInfo.videoWidth != null && mediaInfo.videoHeight != null) {
@@ -300,6 +303,9 @@ internal fun rememberStreamInfoSections(
             title = stringResource(Res.string.stream_info_section_video),
             items = items(
                 stringResource(Res.string.stream_info_codec) to mediaInfo.videoCodec,
+                stringResource(Res.string.stream_info_decoder) to mediaInfo.videoDecoder,
+                stringResource(Res.string.stream_info_projection) to mediaInfo.vrLayout?.projection?.label,
+                stringResource(Res.string.stream_info_stereo) to mediaInfo.vrLayout?.stereo?.label,
                 stringResource(Res.string.stream_info_resolution) to
                     if (mediaInfo.videoWidth != null && mediaInfo.videoHeight != null) {
                         formatResolution(mediaInfo.videoWidth, mediaInfo.videoHeight)
