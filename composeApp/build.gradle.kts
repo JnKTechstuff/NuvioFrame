@@ -1004,8 +1004,11 @@ tasks.withType<Jar>().configureEach {
         }
     }
     if (isLinuxHost && name == "desktopJar") {
-        dependsOn(buildLinuxPlayerBridge)
+        dependsOn(buildLinuxPlayerBridge, buildLinuxOpenXrProbe)
         from(linuxPlayerBridgeOutput) {
+            into("native/linux")
+        }
+        from(linuxOpenXrProbeOutput) {
             into("native/linux")
         }
         from(layout.projectDirectory.file("src/desktopMain/native/linux/engine/libnuvio_engine.so")) {
