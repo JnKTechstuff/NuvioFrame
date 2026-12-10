@@ -1,4 +1,4 @@
-name: Nuvio Steam Frame Flatpak (V4L2 hardware decode)
+name: Steam Frame Flatpak — hardware decode test
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   build:
-    name: Native Linux arm64 Flatpak
+    name: Steam Frame ARM64 Flatpak (hardware decode)
     runs-on: ubuntu-24.04-arm
     env:
       RELEASE_VERSION: ${{ inputs.version || '0.1.42-steamframe-hwdec' }}
@@ -163,10 +163,10 @@ jobs:
           flatpak build-import-bundle flatpak-repo "${bundle}"
           flatpak remote-info --show-metadata "file://${PWD}/flatpak-repo" com.nuvio.media.desktop >/dev/null || true
 
-      - name: Upload Flatpak artifact
+      - name: Upload Steam Frame hardware Flatpak
         uses: actions/upload-artifact@v4
         with:
-          name: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-steamframe-hwdec' }}
+          name: Nuvio-SteamFrame-Flatpak-hwdec-aarch64-${{ inputs.version || '0.1.42-steamframe-hwdec' }}
           path: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-steamframe-hwdec' }}.flatpak
           if-no-files-found: error
           retention-days: 30
