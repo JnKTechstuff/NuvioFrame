@@ -526,6 +526,22 @@ private fun PlayerScreenRuntime.BindPlayerUiVisibilityEffects() {
             } else {
                 stalledForMs += PlaybackStallWatchdogPolicy.SAMPLE_INTERVAL_MS
             }
+            val firstFrameRecovery = PlayerFirstFrameWatchdogPolicy.evaluate(
+                PlayerFirstFrameWatchdogPolicy.Input(
+                    hasRenderedFirstFrame = !snapshot.isLoading,
+                    currentStreamHasVideoTrack = snapshot.videoWidth > 0 && snapshot.videoHeight > 0,
+                    isReady = !snapshot.isLoading && !snapshot.isEnded && snapshot.durationMs > 0L,
+                    playWhenReady = snapshot.isPlaying,
+                    userPausedManually = !shouldPlay,
+                    isForeground = foreground,
+                ),
+            )
+            if (firstFrameRecovery == PlayerFirstFrameWatchdogPolicy.RecoveryAction.ForcePlayWhenReady) {
+                controller.play()
+                stalledForMs = 0L
+                continue
+            }
+
             val decision = PlaybackStallWatchdogPolicy.evaluate(
                 PlaybackStallWatchdogPolicy.Sample(
                     positionMs = snapshot.positionMs,
