@@ -24,9 +24,12 @@ def main() -> None:
             del manifest["add-extensions"]
 
     # 2. Force V4L2 M2M copy-back hardware decode for Qualcomm Iris on Steam Frame
+    #    and ensure /dev/video* (V4L2 decoder) and controllers are accessible in sandbox
     finish_args = manifest.setdefault("finish-args", [])
     finish_args = [a for a in finish_args if not str(a).startswith("--env=NUVIO_MPV_HWDEC=")]
     finish_args.append("--env=NUVIO_MPV_HWDEC=v4l2m2m-copy,auto-safe")
+    if "--device=all" not in finish_args:
+        finish_args.append("--device=all")
     manifest["finish-args"] = finish_args
 
     # 3. Disable CUDA and VDPAU when building libmpv (and ffmpeg if present)
