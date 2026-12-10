@@ -148,13 +148,33 @@ jobs:
             echo "OpenXR loader library missing from ARM64 build environment" >&2
             exit 1
           fi
+          bridge="$(find "${bundle_root}" -type f -name libplayer_bridge.so -print -quit)"
+          if [ -z "${bridge}" ]; then
+            echo "Linux libmpv player bridge is missing from the application bundle" >&2
+            exit 1
+          fi
+          if ldd "${bridge}" | tee "${RUNNER_TEMP}/player-bridge-dependencies.txt" | grep -q "not found"; then
+            echo "Player bridge has unresolved build dependencies" >&2
+            exit 1
+          fi
           cat > "${bundle_root}/README-STEAM-FRAME.md" <<'EOF'
           # Nuvio native Linux ARM64
 
           This bundle is built natively for aarch64 Linux and is intended for manual installation on Steam Frame. It is not a Flatpak and does not require a Flatpak runtime.
           
           The ARM64 Linux player prefers V4L2 hardware decoding and can fall back to software decoding in automatic mode.
-          The Linux player bridge uses the host's libmpv and system libraries. The included OpenXR loader still needs an active headset runtime.
+          The Linux player bridge uses the host's libmpv, GTK, WebKitGTK and X11 libraries. The included OpenXR loader still needs an active headset runtime.
+          This build checks those libraries against its Ubuntu ARM64 build environment. SteamOS may provide a different set.
+
+          To check missing libraries on SteamOS, open Konsole in this folder and run:
+
+              ldd lib/app/libplayer_bridge.so | grep "not found"
+
+          If the bridge is stored elsewhere, find it with:
+
+              find . -name libplayer_bridge.so
+
+          An empty result from the first command means no missing libraries were found by ldd.
 
           ## Install
 
