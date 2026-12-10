@@ -34,6 +34,8 @@
 #include <fstream>
 #include <filesystem>
 #include <mutex>
+#include <limits>
+#include <system_error>
 #include <cstdlib>
 #include <set>
 #include <string>
@@ -1961,7 +1963,9 @@ std::string systemPressureDiagnostics() {
            " memory-pressure=" + readDiagnosticLine("/proc/pressure/memory") +
            " io-pressure=" + readDiagnosticLine("/proc/pressure/io") +
            " memory-available=" + readDiagnosticValue("/proc/meminfo", "MemAvailable:") +
-           " cgroup-cpu=" + readDiagnosticLine("/sys/fs/cgroup/cpu.stat") +
+           " cgroup-cpu-usage-usec=" + readDiagnosticValue("/sys/fs/cgroup/cpu.stat", "usage_usec") +
+           " cgroup-cpu-throttled-periods=" + readDiagnosticValue("/sys/fs/cgroup/cpu.stat", "nr_throttled") +
+           " cgroup-cpu-throttled-usec=" + readDiagnosticValue("/sys/fs/cgroup/cpu.stat", "throttled_usec") +
            " cgroup-memory-current=" + readDiagnosticLine("/sys/fs/cgroup/memory.current") +
            " cgroup-memory-max=" + readDiagnosticLine("/sys/fs/cgroup/memory.max") +
            " cpu-frequency-khz=" + cpuFrequencyDiagnostics() +
