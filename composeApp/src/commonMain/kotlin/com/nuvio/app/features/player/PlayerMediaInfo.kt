@@ -50,7 +50,7 @@ private fun mpvDecoderDiagnostics(property: (String) -> String?): String? {
         property("current-gpu-context")?.takeIf(String::isNotBlank)?.let { add("GPU=$it") }
         property("hwdec-interop")?.takeIf(String::isNotBlank)?.let { add("Interop=$it") }
     }
-    return parts.takeIf(List<String>::isNotEmpty)?.joinToString(" · ")
+    return if (parts.isEmpty()) null else parts.joinToString(" · ")
 }
 
 private fun mpvDecoderLabel(decoder: String): String? = when (val value = decoder.trim().lowercase()) {
