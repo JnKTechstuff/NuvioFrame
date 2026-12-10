@@ -1,80 +1,56 @@
 <div align="center">
 
-  <img src="https://nuvio.tv/assets/nuvio-app-logo-wordmark.webp" alt="Nuvio" width="320" />
+<img src="https://nuvio.tv/assets/nuvio-app-logo-wordmark.webp" alt="Nuvio" width="250" />
 
-  <p>
-    A free, open-source media app for Windows, macOS, and Linux.
-    <br />
-    Bring your own sources. Nuvio turns them into a library with artwork, ratings, subtitles, and your place saved on every screen.
-  </p>
+# NuvioFrame
 
-  [Website](https://nuvio.tv) · [GitHub releases](https://github.com/NuvioMedia/NuvioDesktop/releases/latest) · [Support Nuvio](https://nuvio.tv/support)
+**Your media library, built for Steam Frame.**
+
+An unofficial [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop) fork focused on native ARM64 playback and an immersive VR video experience.
+
+[![Platform](https://img.shields.io/badge/platform-Steam%20Frame-1b2838?style=flat-square)](https://partner.steamgames.com/doc/steamhardware/steamframe)
+[![Architecture](https://img.shields.io/badge/Linux-ARM64-1793d1?style=flat-square)](https://github.com/JnKTechstuff/NuvioFrame)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](./LICENSE)
+
+[Features](#what-makes-nuvioframe-different) · [VR playback](#vr-playback) · [Install](#install) · [Upstream](#upstream-and-license)
 
 </div>
 
-## ⚠️ Alpha Software - Slow Development - Testers Only
+> **Early test build.** The native flat player is available for testing. Immersive VR playback is in development and is not yet part of a usable release.
 
-Nuvio Desktop is currently in alpha and is intended only for testers. It is under development and is not suitable for daily use.
+## What makes NuvioFrame different
 
-Expect breaking changes with every update. Features, settings, stored data, and compatibility may change or stop working without notice. Do not rely on this build as your primary media app, and report any issues you encounter during testing.
+| Feature | Status | What it does |
+| --- | --- | --- |
+| **Native Steam Frame build** | Testing | Runs as a Linux ARM64 Flatpak on the headset, without Android or live CPU architecture translation. |
+| **Hardware video decoding** | Testing | Uses the Snapdragon's Qualcomm Iris decoder through V4L2 M2M for supported streams. |
+| **Vulkan playback** | Testing | Prefers Vulkan rendering on Steam Frame. A 4K HEVC headset test with hardware decoding reported smooth playback. |
+| **Bring your own sources** | Available from Nuvio Desktop | Browse your media with artwork, subtitles, playback controls, and saved progress. |
+| **Immersive VR video** | In development | Native OpenXR playback for 180° and 360° video, with mono and stereo layouts. |
 
-## Get Nuvio Desktop
+## VR playback
 
-Download the latest build from [GitHub Releases](https://github.com/NuvioMedia/NuvioDesktop/releases/latest).
+NuvioFrame's main goal is to make video feel at home in the Steam Frame headset. The VR player is being built as a **native Linux OpenXR experience**. The first target is head-tracked 180° and 360° playback; stereo side-by-side and top-bottom layouts follow the same native path.
 
-- Windows: MSI installer
-- macOS: DMG installer
-- Linux: DEB, RPM, Flatpak, or AppImage
+The current VR work detects video layouts and checks for an OpenXR runtime. It does **not** yet display video immersively. Until the VR player is ready, media plays on the existing flat screen.
 
-## Build from source
+## Install
 
-```bash
-git clone https://github.com/NuvioMedia/NuvioDesktop.git
-cd NuvioDesktop
-```
+Public releases are not available yet. Test Flatpaks are shared during development; a release download will be added here once the Steam Frame baseline is confirmed.
 
-### Run the app
-
-```bash
-./gradlew :composeApp:run
-```
-
-On Windows PowerShell:
-
-```powershell
-.\gradlew.bat :composeApp:run
-```
-
-### Package the app
-
-Build a release package for the current host:
+After obtaining a NuvioFrame `.flatpak` file, install and launch it on the headset in Desktop Mode:
 
 ```bash
-./gradlew :composeApp:packageReleaseDistributionForCurrentOS
+flatpak install --user ./Nuvio-SteamFrame-Linux-aarch64-*.flatpak
+flatpak run com.nuvio.media.desktop
 ```
 
-For platform-specific packaging:
+The Flatpak uses the existing Nuvio Desktop application ID while this fork is being prepared. It may replace another installation with the same ID.
 
-Windows PowerShell:
+## Upstream and license
 
-```powershell
-.\gradlew.bat :composeApp:packageReleaseMsi --rerun-tasks
-```
+NuvioFrame is an **unofficial fork** of [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop). It is not affiliated with or supported by the upstream Nuvio team. Please report fork-specific problems in [this repository](https://github.com/JnKTechstuff/NuvioFrame/issues).
 
-macOS:
+NuvioFrame does not provide media or streaming sources. Bring content you are permitted to play.
 
-```bash
-./scripts/build-macos-release-dmgs.sh --package-only
-```
-
-Linux:
-
-```bash
-./gradlew :composeApp:packageReleaseDeb
-```
-
-The shared app is built with Kotlin Multiplatform and Compose Multiplatform.
-
-## License
-
-[GNU General Public License v3.0](./LICENSE)
+Licensed under [GPL-3.0](./LICENSE).
