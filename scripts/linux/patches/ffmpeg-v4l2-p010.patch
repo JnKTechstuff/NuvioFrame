@@ -72,62 +72,69 @@ index 6df47e3..8a478f0 100644
 
 
 diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index be1df37..54e6d47 100644
 --- a/libavcodec/v4l2_context.c
 +++ b/libavcodec/v4l2_context.c
 @@ -192,6 +192,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
-         return 0;
-     }
- 
-+    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG source-change event type=%u\n", evt.type);
-+
      if (evt.type == V4L2_EVENT_EOS) {
          ctx->done = 1;
          return 0;
-@@ -211,6 +213,12 @@ static int v4l2_handle_event(V4L2Context *ctx)
+     }
++
++    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG v4l2 event type=%u\\n", evt.type);
+ 
+     if (evt.type != V4L2_EVENT_SOURCE_CHANGE)
+         return 0;
+@@ -201,7 +203,15 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return 0;
      }
  
+-    if (v4l2_resolution_changed(&s->capture, &cap_fmt)) {
 +    av_log(logger(ctx), AV_LOG_WARNING,
-+           "STEAMFRAME_DIAG capture format fourcc=%s width=%u height=%u sizeimage=%u bytesperline=%u old-fourcc=%s old-width=%u old-height=%u\n",
-+           av_fourcc2str(cap_fmt.fmt.pix_mp.pixelformat),
-+           cap_fmt.fmt.pix_mp.width, cap_fmt.fmt.pix_mp.height,
-+           cap_fmt.fmt.pix_mp.plane_fmt[0].sizeimage, cap_fmt.fmt.pix_mp.plane_fmt[0].bytesperline,
-+           av_fourcc2str(s->capture.format.fmt.pix_mp.pixelformat), s->capture.width, s->capture.height);
++           "STEAMFRAME_DIAG source change fourcc=%s size=%ux%u image=%u stride=%u\\n",
++           av_fourcc2str(cap_fmt.fmt.pix_mp.pixelformat), cap_fmt.fmt.pix_mp.width,
++           cap_fmt.fmt.pix_mp.height, cap_fmt.fmt.pix_mp.plane_fmt[0].sizeimage,
++           cap_fmt.fmt.pix_mp.plane_fmt[0].bytesperline);
 +
-     /* Qualcomm reports a compressed surface after parsing Main10 headers.
-@@ -242,6 +250,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
++    if (v4l2_resolution_changed(&s->capture, &cap_fmt) ||
++        (V4L2_TYPE_IS_MULTIPLANAR(s->capture.type) &&
++         s->capture.format.fmt.pix_mp.pixelformat != cap_fmt.fmt.pix_mp.pixelformat)) {
+@@ -212,6 +222,9 @@ static int v4l2_handle_event(V4L2Context *ctx)
+ 
      s->reinit = 1;
  
-+    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG decoder reinit begin width=%d height=%d pixfmt=%d\n",
++    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG decoder reinit begin %dx%d pixfmt=%d\\n",
 +           s->capture.width, s->capture.height, s->capture.av_pix_fmt);
++
      if (s->avctx)
          ret = ff_set_dimensions(s->avctx, s->capture.width, s->capture.height);
-@@ -250,6 +260,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
-     ret = ff_v4l2_m2m_codec_reinit(s);
-     if (ret) {
-         av_log(logger(ctx), AV_LOG_ERROR, "v4l2_m2m_codec_reinit\n");
+@@ -223,6 +236,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
          return AVERROR(EINVAL);
      }
-+    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG decoder reinit complete\n");
  
-@@ -732,6 +744,9 @@ int ff_v4l2_context_init(V4L2Context* ctx)
++    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG decoder reinit complete\\n");
++
+     /* reinit executed */
+     return 1;
+@@ -729,6 +744,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+     req.count = ctx->num_buffers;
      req.memory = V4L2_MEMORY_MMAP;
      req.type = ctx->type;
-+    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG REQBUFS begin queue=%s type=%u requested=%u fourcc=%s width=%u height=%u\n",
-+           ctx->name, ctx->type, req.count, av_fourcc2str(ctx->format.fmt.pix_mp.pixelformat),
-+           v4l2_get_width(&ctx->format), v4l2_get_height(&ctx->format));
++    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG REQBUFS queue=%s type=%u requested=%u\\n", ctx->name, ctx->type, req.count);
      ret = ioctl(s->fd, VIDIOC_REQBUFS, &req);
-     if (ret < 0) {
-         av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_REQBUFS failed: %s\n", ctx->name, strerror(errno));
-         return AVERROR(errno);
+@@ -736,6 +753,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      }
-+    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG REQBUFS complete queue=%s granted=%u\n", ctx->name, req.count);
-@@ -746,6 +761,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+ 
+     ctx->num_buffers = req.count;
++    av_log(logger(ctx), AV_LOG_WARNING, "STEAMFRAME_DIAG REQBUFS granted queue=%s count=%u\\n", ctx->name, req.count);
+     ctx->buffers = av_mallocz(ctx->num_buffers * sizeof(V4L2Buffer));
+@@ -746,9 +764,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+         ctx->buffers[i].context = ctx;
          ret = ff_v4l2_buffer_initialize(&ctx->buffers[i], i);
          if (ret < 0) {
--            av_log(logger(ctx), AV_LOG_ERROR, "%s buffer[%d] initialization (%s)\n", ctx->name, i, av_err2str(ret));
-+            av_log(logger(ctx), AV_LOG_ERROR, "STEAMFRAME_DIAG %s buffer[%d] initialization failed (%s) errno=%d\n", ctx->name, i, av_err2str(ret), errno);
+-            av_log(logger(ctx), AV_LOG_ERROR, "%s buffer[%d] initialization (%s)\\n", ctx->name, i, av_err2str(ret));
++            av_log(logger(ctx), AV_LOG_ERROR, "STEAMFRAME_DIAG %s buffer[%d] init failed (%s), errno=%d\\n", ctx->name, i, av_err2str(ret), errno);
              goto error;
          }
-+        av_log(logger(ctx), AV_LOG_DEBUG, "STEAMFRAME_DIAG %s buffer[%d] initialized\n", ctx->name, i);
++        av_log(logger(ctx), AV_LOG_DEBUG, "STEAMFRAME_DIAG %s buffer[%d] initialized\\n", ctx->name, i);
      }
