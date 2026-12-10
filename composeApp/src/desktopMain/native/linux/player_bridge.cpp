@@ -1039,9 +1039,21 @@ gboolean compositorFrameTick(GtkWidget *, GdkFrameClock *clock, gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+bool steamFrameDiagnosticsEnabled() {
+    static const bool enabled = [] {
+        const char *value = getenv("NUVIO_STEAMFRAME_DIAGNOSTICS");
+        return value && strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
 gboolean compositeTick(gpointer data) {
     auto *player = static_cast<Player *>(data);
     if (!playerAlive(player)) return G_SOURCE_REMOVE;
+    if (!steamFrameDiagnosticsEnabled()) {
+        if (player->mpv && player->gtkWindow) compositeOverlay(player);
+        return G_SOURCE_CONTINUE;
+    }
     const int64_t startUs = g_get_monotonic_time();
     if (player->uiLastCompositeTickUs > 0 && startUs > player->uiLastCompositeTickUs) {
         const uint64_t gapUs = static_cast<uint64_t>(startUs - player->uiLastCompositeTickUs);
@@ -1565,7 +1577,8 @@ gboolean createWebviewOnGtk(gpointer data) {
         XReparentWindow(dpy, gtkXid, s->hostXid, 0, 0);
     }
     gtk_widget_show_all(win);
-    player->frameTickCallback = gtk_widget_add_tick_callback(win, compositorFrameTick, player, nullptr);
+    if (steamFrameDiagnosticsEnabled())
+        player->frameTickCallback = gtk_widget_add_tick_callback(win, compositorFrameTick, player, nullptr);
     gdk_window_raise(gdkWin);
 
     // FEASIBILITY TEST: redirect the overlay window offscreen via the Composite
@@ -2335,7 +2348,7 @@ void runEventLoop(Player *player) {
     while (player->running.load()) {
         mpv_event *event = mpv_wait_event(player->mpv, 0.05);
         const auto now = std::chrono::steady_clock::now();
-        if (now >= nextMetrics) {
+        if (steamFrameDiagnosticsEnabled() && now >= nextMetrics) {
             const auto metricsStart = std::chrono::steady_clock::now();
             appendPlaybackMetrics(player->mpv);
             const auto metricsMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2546,7 +2559,7 @@ JNIEXPORT jlong JNICALL NP(create)(
         // Temporary Steam Frame diagnostics: request verbose mpv messages. Only
         // hardware/video/render/cache lines are written to the sanitized file;
         // verbose messages are not forwarded into the app's general log sink.
-        mpv_request_log_messages(m, "v");
+        mpv_request_log_messages(m, steamFrameDiagnosticsEnabled() ? "v" : "warn");
         // Embed into the host AWT Canvas's X11 window.
         if (!wid.empty()) mpv_set_option_string(m, "wid", wid.c_str());
 
