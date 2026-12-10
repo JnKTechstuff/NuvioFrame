@@ -167,4 +167,4 @@ modules:
         path: com.nuvio.media.desktop.metainfo.xml
         dest-filename: com.nuvio.media.desktop.metainfo.xml
       - type: dir
-        path: ${app_root}
+        path: nuvio-app-root
