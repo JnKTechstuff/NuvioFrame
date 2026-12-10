@@ -1,6 +1,9 @@
 name: Nuvio aarch64 Flatpak
 
 on:
+  pull_request:
+    paths:
+      - '**'
   workflow_dispatch:
     inputs:
       version:
@@ -21,7 +24,7 @@ jobs:
       LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
-      RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_VERSION: ${{ inputs.version || '0.1.42-aarch64-pr' }}
 
     steps:
       - name: Check out NuvioFrame
@@ -119,7 +122,7 @@ jobs:
       - name: Upload Flatpak artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Nuvio-Linux-aarch64-${{ inputs.version }}
-          path: Nuvio-Linux-aarch64-${{ inputs.version }}.flatpak
+          name: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}
+          path: Nuvio-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.flatpak
           if-no-files-found: error
           retention-days: 30
