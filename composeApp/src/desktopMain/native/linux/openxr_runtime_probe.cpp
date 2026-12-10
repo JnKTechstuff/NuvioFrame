@@ -1,3 +1,4 @@
+#include <jni.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
@@ -32,8 +33,8 @@ std::string runtimeStatus() {
 
 } // namespace
 
-extern "C" const char *nuvio_openxr_runtime_status() {
-    static thread_local std::string status;
-    status = runtimeStatus();
-    return status.c_str();
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_nuvio_app_features_player_desktop_OpenXrRuntimeProbe_nativeRuntimeStatus(JNIEnv *env, jclass) {
+    const std::string status = runtimeStatus();
+    return env->NewStringUTF(status.c_str());
 }
