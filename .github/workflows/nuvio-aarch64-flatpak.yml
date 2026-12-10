@@ -1,5 +1,9 @@
 name: Nuvio native Linux aarch64 bundle
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   pull_request:
     paths:
