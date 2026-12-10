@@ -19,11 +19,7 @@ jobs:
   build:
     name: Native Linux arm64 Flatpak
     runs-on: ubuntu-24.04-arm
-    environment: desktop-release
     env:
-      LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
       RELEASE_VERSION: ${{ inputs.version || '0.1.42-aarch64-pr' }}
 
     steps:
@@ -51,8 +47,21 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Configure desktop runtime
-        run: bash ./scripts/linux/configure-desktop-runtime.sh
+      - name: Prepare test runtime configuration
+        shell: bash
+        run: |
+          cat > local.properties <<EOF
+          NUVIO_SUPABASE_URL=https://example.invalid
+          NUVIO_SUPABASE_ANON_KEY=test
+          NUVIO_SUPABASE_FALLBACK_URL=https://example.invalid
+          TMDB_API_KEY=test
+          TRAKT_CLIENT_ID=test
+          TRAKT_CLIENT_SECRET=test
+          SENTRY_DSN=
+          SENTRY_DESKTOP_DSN=
+          NUVIO_DESKTOP_VERSION_NAME=${RELEASE_VERSION}
+          NUVIO_DESKTOP_VERSION_CODE=1
+          EOF
 
       - name: Build the ARM64 Nuvio engine
         shell: bash
