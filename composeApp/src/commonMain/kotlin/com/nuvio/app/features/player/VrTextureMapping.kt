@@ -33,6 +33,51 @@ data class VrTextureRegion(
         (uOffset + u * uScale) to (vOffset + v * vScale)
 }
 
+/** Normalized video texture coordinate for a ray in projection-local space. */
+data class VrTextureCoordinate(val u: Float, val v: Float)
+
+/**
+ * Maps a normalized direction to the source video texture. The direction uses
+ * +Z as forward, +X as right and +Y as up. Equirectangular content spans the
+ * full longitude for 360° or the forward hemisphere for 180°.
+ */
+fun VrVideoLayout.sampleCoordinate(eye: VrEye, direction: VrDirection): VrTextureCoordinate {
+    val length = kotlin.math.sqrt(
+        direction.x * direction.x + direction.y * direction.y + direction.z * direction.z,
+    )
+    require(length > 0f && length.isFinite())
+    val x = direction.x / length
+    val y = direction.y / length
+    val z = direction.z / length
+    val normalized = when (projection) {
+        VrProjection.EQUIRECTANGULAR_180, VrProjection.EQUIRECTANGULAR_360 -> {
+            val longitude = kotlin.math.atan2(x, z)
+            val latitude = kotlin.math.asin(y.coerceIn(-1f, 1f))
+            val horizontalSpan = if (projection == VrProjection.EQUIRECTANGULAR_180) {
+                kotlin.math.PI.toFloat()
+            } else {
+                (2.0 * kotlin.math.PI).toFloat()
+            }
+            (longitude / horizontalSpan + 0.5f) to (0.5f - latitude / kotlin.math.PI.toFloat())
+        }
+        VrProjection.FISHEYE -> {
+            val theta = kotlin.math.acos(z.coerceIn(-1f, 1f))
+            val radialScale = if (theta == 0f) 0f else theta / (kotlin.math.PI.toFloat() / 2f)
+            val radialLength = radialScale.coerceAtMost(1f)
+            val azimuth = kotlin.math.atan2(y, x)
+            (0.5f + radialLength * kotlin.math.cos(azimuth) * 0.5f) to
+                (0.5f - radialLength * kotlin.math.sin(azimuth) * 0.5f)
+        }
+    }
+    val normalizedLongitude = normalized.first.coerceIn(0f, 1f)
+    val normalizedLatitude = normalized.second.coerceIn(0f, 1f)
+    val region = textureRegion(eye)
+    val (u, v) = region.map(normalizedLongitude, normalizedLatitude)
+    return VrTextureCoordinate(u, v)
+}
+
+data class VrDirection(val x: Float, val y: Float, val z: Float)
+
 /**
  * Texture mapping used by the native OpenXR renderer for a detected VR layout.
  *

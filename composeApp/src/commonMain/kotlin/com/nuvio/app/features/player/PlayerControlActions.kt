@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -121,6 +122,9 @@ internal fun PlayerControlActions(
     onOpenInExternalPlayer: (() -> Unit)?,
     onStreamInfoClick: () -> Unit,
     onSubmitIntroClick: (() -> Unit)?,
+    vrPlaybackMode: VrPlaybackMode,
+    onVrPlaybackClick: (() -> Unit)?,
+    onVrControlsClick: (() -> Unit)?,
     onInteraction: () -> Unit,
 ) {
     val actions = playerControlActions(
@@ -138,6 +142,9 @@ internal fun PlayerControlActions(
         onOpenInExternalPlayer = onOpenInExternalPlayer,
         onStreamInfoClick = onStreamInfoClick,
         onSubmitIntroClick = onSubmitIntroClick,
+        vrPlaybackMode = vrPlaybackMode,
+        onVrPlaybackClick = onVrPlaybackClick,
+        onVrControlsClick = onVrControlsClick,
     )
     val hasOverflow = actions.size > 5
     var expanded by remember(hasOverflow) { mutableStateOf(false) }
@@ -239,6 +246,9 @@ internal fun playerControlActions(
     onOpenInExternalPlayer: (() -> Unit)?,
     onStreamInfoClick: () -> Unit,
     onSubmitIntroClick: (() -> Unit)?,
+    vrPlaybackMode: VrPlaybackMode,
+    onVrPlaybackClick: (() -> Unit)?,
+    onVrControlsClick: (() -> Unit)?,
 ): List<PlayerControlAction> =
     listOfNotNull(
         onNextEpisodeClick?.let {
@@ -302,6 +312,16 @@ internal fun playerControlActions(
                 stringResource(Res.string.submit_intro_action), it,
                 icon = Icons.Rounded.Flag,
             )
+        },
+        onVrPlaybackClick?.let {
+            PlayerControlAction(
+                stringResource(if (vrPlaybackMode == VrPlaybackMode.FLAT) Res.string.vr_playback_enable else Res.string.vr_playback_exit),
+                it,
+                icon = Icons.Rounded.ViewInAr,
+            )
+        },
+        onVrControlsClick?.let {
+            PlayerControlAction(stringResource(Res.string.vr_cinema_position), it, icon = Icons.Rounded.Build)
         },
     )
 

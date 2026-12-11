@@ -13,6 +13,9 @@
 
 #include <jni.h>
 #include <mpv/client.h>
+#if defined(__aarch64__)
+#include "openxr_mpv_renderer.h"
+#endif
 
 #include <gtk/gtk.h>
 #include <gdk/gdkx.h>
@@ -35,6 +38,7 @@
 #include <filesystem>
 #include <mutex>
 #include <limits>
+#include <memory>
 #include <system_error>
 #include <cstdlib>
 #include <set>
@@ -65,6 +69,9 @@ constexpr int kDirtyReportedSnapSkipTicks = 90;
 
 struct Player {
     mpv_handle *mpv = nullptr;
+#if defined(__aarch64__)
+    std::unique_ptr<nuvio::OpenXrMpvRenderer> vrRenderer;
+#endif
     std::thread eventThread;
     std::atomic<bool> running{false};
     std::atomic<bool> ended{false};
@@ -2614,14 +2621,14 @@ JNIEXPORT jlong JNICALL NP(create)(
     // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions). Never logged.
     const std::string lavf = lavfOptions ? jstringToUtf8(env, lavfOptions) : std::string();
 
-    auto configure = [&](mpv_handle *m, const char *gpuCtx, const char *hwdec) {
+    auto configure = [&](mpv_handle *m, const char *gpuCtx, const char *hwdec, const char *videoOutput) {
         // Surface mpv's own diagnostics (drained by the event thread).
         // Temporary Steam Frame diagnostics: request verbose mpv messages. Only
         // hardware/video/render/cache lines are written to the sanitized file;
         // verbose messages are not forwarded into the app's general log sink.
         mpv_request_log_messages(m, steamFrameDiagnosticsEnabled() ? "v" : "warn");
         // Embed into the host AWT Canvas's X11 window.
-        if (!wid.empty()) mpv_set_option_string(m, "wid", wid.c_str());
+        if (!wid.empty() && std::strcmp(videoOutput, "gpu") == 0) mpv_set_option_string(m, "wid", wid.c_str());
 
         // Nuvio renders its own controls; keep mpv silent and non-interactive.
         mpv_set_option_string(m, "osc", "no");
@@ -2635,19 +2642,21 @@ JNIEXPORT jlong JNICALL NP(create)(
         mpv_set_option_string(m, "stop-playback-on-init-failure", "no");
         mpv_set_option_string(m, "volume-max", "200");
         mpv_set_option_string(m, "idle", "yes");
-        mpv_set_option_string(m, "vo", "gpu");
+        mpv_set_option_string(m, "vo", videoOutput);
         // Bring the VO/OSD up immediately (before the first decoded frame) so the
         // controls overlay — including the loading screen — can render via
         // overlay-add while a slow/non-faststart file is still opening, instead of
         // a black gap. (This also makes mpv_initialize itself surface GPU-context
         // failures, which the attempt loop below relies on.)
-        mpv_set_option_string(m, "force-window", "immediate");
+        if (std::strcmp(videoOutput, "gpu") == 0) mpv_set_option_string(m, "force-window", "immediate");
         // Force an X11 GPU context so mpv embeds into the host window's X11
         // "wid". Under a Wayland session mpv would otherwise pick its native
         // Wayland backend, which cannot embed into a foreign surface and opens
         // a separate window instead. The host AWT window is X11 (XWayland), so
         // X11 embedding composites correctly inside the Nuvio window.
-        mpv_set_option_string(m, "gpu-context", gpuCtx);
+        if (std::strcmp(videoOutput, "gpu") == 0 && gpuCtx && *gpuCtx) {
+            mpv_set_option_string(m, "gpu-context", gpuCtx);
+        }
         mpv_set_option_string(m, "force-seekable", "yes");
 
         // Decoder config mirrors the macOS bridge for parity (mac: hwdec=auto +
@@ -2710,12 +2719,25 @@ JNIEXPORT jlong JNICALL NP(create)(
     const char *preferredGpuCtx = "x11egl";
     const char *fallbackGpuCtx = "x11vk";
 #endif
-    struct Attempt { const char *ctx; const char *hwdec; };
-    Attempt attempts[2] = {
-        {ctxPinned ? gpuCtxEnv : preferredGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec},
-        {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec},
+    struct Attempt { const char *ctx; const char *hwdec; const char *videoOutput; bool renderApi; };
+    Attempt attempts[3] = {
+#if defined(__aarch64__)
+        {ctxPinned ? gpuCtxEnv : "", (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec,
+         ctxPinned ? "gpu" : "libmpv", !ctxPinned},
+        {ctxPinned ? gpuCtxEnv : preferredGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
+        {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
+#else
+        {ctxPinned ? gpuCtxEnv : preferredGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
+        {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
+        {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
+#endif
     };
-    int nAttempts = ctxPinned ? 1 : 2;
+    int nAttempts =
+#if defined(__aarch64__)
+        (ctxPinned ? 1 : 3);
+#else
+        (ctxPinned ? 1 : 2);
+#endif
     int initResult = MPV_ERROR_GENERIC;
     for (int a = 0; a < nAttempts; ++a) {
         if (!player->mpv) player->mpv = mpv_create();
@@ -2724,23 +2746,42 @@ JNIEXPORT jlong JNICALL NP(create)(
             break;
         }
         appendHardwareDiagnosticLine("info", "nuvio",
-            std::string("initializing mpv: gpu-context=") + attempts[a].ctx +
+            std::string("initializing mpv: vo=") + attempts[a].videoOutput + " gpu-context=" + attempts[a].ctx +
             " hwdec=" + attempts[a].hwdec +
             " decoder-priority=" + std::to_string(static_cast<int>(decoderPriority)));
-        configure(player->mpv, attempts[a].ctx, attempts[a].hwdec);
+        configure(player->mpv, attempts[a].ctx, attempts[a].hwdec, attempts[a].videoOutput);
         initResult = mpv_initialize(player->mpv);
         if (initResult >= 0) {
+#if defined(__aarch64__)
+            if (attempts[a].renderApi) {
+                std::string rendererError;
+                player->vrRenderer = nuvio::OpenXrMpvRenderer::create(
+                    player->mpv, static_cast<Window>(hostViewPtr),
+                    [](const std::string &message) {
+                        appendHardwareDiagnosticLine("info", "nuvio-vr", message);
+                    },
+                    &rendererError);
+                if (!player->vrRenderer) {
+                    appendHardwareDiagnosticLine("warn", "nuvio-vr",
+                        "OpenGL render API startup failed; retrying embedded GPU output: " + rendererError);
+                    mpv_terminate_destroy(player->mpv);
+                    player->mpv = nullptr;
+                    initResult = MPV_ERROR_GENERIC;
+                    continue;
+                }
+            }
+#endif
             appendHardwareDiagnosticLine("info", "nuvio",
-                std::string("mpv initialized: gpu-context=") + attempts[a].ctx +
+                std::string("mpv initialized: vo=") + attempts[a].videoOutput + " gpu-context=" + attempts[a].ctx +
                 " hwdec=" + attempts[a].hwdec);
             if (a > 0) {
-                NUVIO_ERR("gpu-context %s failed to initialize; using %s instead",
-                          attempts[0].ctx, attempts[a].ctx);
+                NUVIO_ERR("video output %s failed to initialize; using %s with gpu-context %s",
+                          attempts[0].videoOutput, attempts[a].videoOutput, attempts[a].ctx);
             }
             break;
         }
         const std::string initFailure =
-            std::string("mpv_initialize failed (gpu-context=") + attempts[a].ctx +
+            std::string("mpv_initialize failed (vo=") + attempts[a].videoOutput + ", gpu-context=" + attempts[a].ctx +
             "): " + mpv_error_string(initResult);
         appendHardwareDiagnosticLine("error", "nuvio", initFailure);
         NUVIO_ERR("%s", initFailure.c_str());
@@ -2834,6 +2875,9 @@ JNIEXPORT void JNICALL NP(dispose)(JNIEnv *env, jobject, jlong handle) {
     player->running.store(false);
     if (player->mpv) mpv_wakeup(player->mpv);
     if (player->eventThread.joinable()) player->eventThread.join();
+#if defined(__aarch64__)
+    if (player->vrRenderer) player->vrRenderer->stop();
+#endif
     if (player->eventSink) env->DeleteGlobalRef(player->eventSink);
     if (player->mpv) mpv_terminate_destroy(player->mpv);
     restoreAppXErrorHandler();
@@ -2960,6 +3004,49 @@ JNIEXPORT void JNICALL NP(setResizeMode)(JNIEnv *, jobject, jlong handle, jint m
                  mpv_set_property_string(p->mpv, "panscan", "0.0");
                  mpv_set_property_string(p->mpv, "video-unscaled", "no"); break;
     }
+}
+
+JNIEXPORT jboolean JNICALL NP(supportsVrPlayback)(JNIEnv *, jobject, jlong handle) {
+#if defined(__aarch64__)
+    Player *p = asPlayer(handle);
+    return p && p->vrRenderer && p->vrRenderer->isRunning() ? JNI_TRUE : JNI_FALSE;
+#else
+    (void)handle;
+    return JNI_FALSE;
+#endif
+}
+
+JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, jint mode,
+                                              jint projection, jint stereo, jfloat distance,
+                                              jfloat width, jfloat height, jfloat yaw,
+                                              jint videoWidth, jint videoHeight) {
+#if defined(__aarch64__)
+    Player *p = asPlayer(handle);
+    if (!p || !p->vrRenderer) return JNI_FALSE;
+    if (mode < 0 || mode > 2 || projection < 0 || projection > 3 || stereo < 0 || stereo > 4 ||
+        !std::isfinite(distance) || !std::isfinite(width) || !std::isfinite(height) ||
+        !std::isfinite(yaw) || videoWidth <= 0 || videoHeight <= 0) return JNI_FALSE;
+    nuvio::VrPlaybackConfig config;
+    config.mode = static_cast<nuvio::VrDisplayMode>(mode);
+    config.projection = static_cast<nuvio::VrProjectionType>(projection);
+    config.stereo = static_cast<nuvio::VrStereoLayout>(stereo);
+    config.distanceMeters = distance;
+    config.widthMeters = width;
+    config.verticalOffsetMeters = height;
+    config.yawRadians = yaw;
+    config.videoWidth = videoWidth;
+    config.videoHeight = videoHeight;
+    std::string error;
+    if (!p->vrRenderer->setConfig(config, &error)) {
+        appendHardwareDiagnosticLine("error", "nuvio-vr", "VR mode change rejected: " + error);
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+#else
+    (void)handle; (void)mode; (void)projection; (void)stereo;
+    (void)distance; (void)width; (void)height; (void)yaw; (void)videoWidth; (void)videoHeight;
+    return JNI_FALSE;
+#endif
 }
 
 // ---- tracks & subtitles (mpv properties) --------------------------------

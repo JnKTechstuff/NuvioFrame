@@ -131,6 +131,9 @@ internal fun FoldControls(
     onVideoSettingsClick: (() -> Unit)?,
     onOpenInExternalPlayer: (() -> Unit)?,
     onStreamInfoClick: () -> Unit,
+    vrPlaybackMode: VrPlaybackMode,
+    onVrPlaybackClick: (() -> Unit)?,
+    onVrControlsClick: (() -> Unit)?,
     onSubmitIntroClick: (() -> Unit)?,
     onSwitchEngineClick: (() -> Unit)?,
     gestureController: PlayerGestureController?,
@@ -160,6 +163,9 @@ internal fun FoldControls(
         onOpenInExternalPlayer = onOpenInExternalPlayer,
         onStreamInfoClick = onStreamInfoClick,
         onSubmitIntroClick = onSubmitIntroClick,
+        vrPlaybackMode = vrPlaybackMode,
+        onVrPlaybackClick = onVrPlaybackClick,
+        onVrControlsClick = onVrControlsClick,
     ) + listOfNotNull(
         onSwitchEngineClick?.let {
             PlayerControlAction(

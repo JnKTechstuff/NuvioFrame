@@ -75,6 +75,36 @@ internal class NativePlayerController(
     private val releaseTimeoutMs: Long = 10_000L,
     private val onCreateWaitCompleted: () -> Unit = {},
 ) : PlayerEngineController {
+    override val supportsNativeVrPlayback: Boolean
+        get() = DesktopHostOs.current == DesktopHostOs.LINUX && handle.takeIf { it != 0L }
+            ?.let { runCatching { NativePlayerBridge.supportsVrPlayback(it) }.getOrDefault(false) } == true
+
+    override fun setVrPlayback(
+        mode: com.nuvio.app.features.player.VrPlaybackMode,
+        layout: com.nuvio.app.features.player.VrVideoLayout?,
+        placement: com.nuvio.app.features.player.VrCinemaPlacement,
+        videoWidth: Int?,
+        videoHeight: Int?,
+    ): Boolean {
+        if (DesktopHostOs.current != DesktopHostOs.LINUX) return false
+        val current = handle.takeIf { it != 0L } ?: return false
+        val projection = when (layout?.projection) {
+            null -> 0
+            com.nuvio.app.features.player.VrProjection.EQUIRECTANGULAR_180 -> 1
+            com.nuvio.app.features.player.VrProjection.EQUIRECTANGULAR_360 -> 2
+            com.nuvio.app.features.player.VrProjection.FISHEYE -> 3
+        }
+        val stereo = layout?.stereo?.ordinal ?: 0
+        return runCatching {
+            NativePlayerBridge.setVrPlayback(
+                current, mode.ordinal, projection, stereo,
+                placement.distanceMeters, placement.widthMeters,
+                placement.verticalOffsetMeters, placement.yawRadians,
+                videoWidth ?: 4096, videoHeight ?: 2048,
+            )
+        }.getOrDefault(false)
+    }
+
     private companion object {
         val json = Json { ignoreUnknownKeys = true }
         val log = Logger.withTag("NativePlayerControls")
@@ -576,6 +606,7 @@ internal class NativePlayerController(
                 currentLevel = currentVolumeLevel,
                 rememberedLevel = rememberedVolumeLevel,
             ),
+            vrPlaybackAvailable = supportsNativeVrPlayback,
         )
         currentVolumeLevel = stateWithVolume.volumeLevel ?: currentVolumeLevel
         controlsState = stateWithVolume
@@ -2003,6 +2034,34 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("streamInfoLabel", streamInfoLabel)
         append(',')
+        appendJsonField("vrPlaybackAvailable", vrPlaybackAvailable)
+        append(',')
+        appendJsonField("vrPlaybackMode", vrPlaybackMode)
+        append(',')
+        appendJsonField("vrPlaybackEnableLabel", vrPlaybackEnableLabel)
+        append(',')
+        appendJsonField("vrPlaybackExitLabel", vrPlaybackExitLabel)
+        append(',')
+        appendJsonField("vrPositionLabel", vrPositionLabel)
+        append(',')
+        appendJsonField("vrPositionTitle", vrPositionTitle)
+        append(',')
+        appendJsonField("vrDistanceLabel", vrDistanceLabel)
+        append(',')
+        appendJsonField("vrScreenWidthLabel", vrScreenWidthLabel)
+        append(',')
+        appendJsonField("vrHeightLabel", vrHeightLabel)
+        append(',')
+        appendJsonField("vrRotationLabel", vrRotationLabel)
+        append(',')
+        appendJsonNumberField("vrDistanceMeters", vrDistanceMeters.coerceIn(0.5f, 12f))
+        append(',')
+        appendJsonNumberField("vrWidthMeters", vrWidthMeters.coerceIn(0.5f, 8f))
+        append(',')
+        appendJsonNumberField("vrVerticalOffsetMeters", vrVerticalOffsetMeters.coerceIn(-2f, 2f))
+        append(',')
+        appendJsonNumberField("vrYawDegrees", vrYawDegrees.coerceIn(-180f, 180f))
+        append(',')
         appendJsonArrayField("streamInfoSections", streamInfoSections) { section ->
             append("{\"title\":").append(section.title.toJsonString())
             append(",\"logo\":").append((section.logo ?: "").toJsonString())
@@ -2063,6 +2122,11 @@ private fun StringBuilder.appendJsonField(name: String, value: Float?) {
 
 private fun StringBuilder.appendJsonField(name: String, value: Int) {
     append('"').append(name).append("\":").append(value)
+}
+
+private fun StringBuilder.appendJsonNumberField(name: String, value: Float) {
+    append('"').append(name).append("\":")
+    append(if (value.isFinite()) value else 0f)
 }
 
 private fun StringBuilder.appendJsonField(name: String, value: SubtitleStyleState) {

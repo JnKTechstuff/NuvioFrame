@@ -327,6 +327,20 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         subtitleSyncStatusTitle = stringResource(Res.string.autosync_status_title),
         streamInfoLabel = stringResource(Res.string.cd_stream_info),
         streamInfoSections = streamInfoSections,
+        vrPlaybackAvailable = playerController?.supportsNativeVrPlayback == true,
+        vrPlaybackMode = vrPlaybackMode.name,
+        vrPlaybackEnableLabel = stringResource(Res.string.vr_playback_enable),
+        vrPlaybackExitLabel = stringResource(Res.string.vr_playback_exit),
+        vrPositionLabel = stringResource(Res.string.vr_cinema_position),
+        vrPositionTitle = stringResource(Res.string.vr_cinema_position_title),
+        vrDistanceLabel = stringResource(Res.string.vr_cinema_distance),
+        vrScreenWidthLabel = stringResource(Res.string.vr_cinema_screen_width),
+        vrHeightLabel = stringResource(Res.string.vr_cinema_height),
+        vrRotationLabel = stringResource(Res.string.vr_cinema_rotation),
+        vrDistanceMeters = vrCinemaPlacement.distanceMeters,
+        vrWidthMeters = vrCinemaPlacement.widthMeters,
+        vrVerticalOffsetMeters = vrCinemaPlacement.verticalOffsetMeters,
+        vrYawDegrees = vrCinemaPlacement.yawRadians * 180f / kotlin.math.PI.toFloat(),
         title = title,
         episodeText = episodeText,
         streamTitle = activeStreamTitle,
@@ -936,6 +950,13 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 null
             },
             onStreamInfoClick = { openStreamInfo() },
+            vrPlaybackMode = vrPlaybackMode,
+            onVrPlaybackClick = if (playerController?.supportsNativeVrPlayback == true) {
+                { cycleVrPlaybackMode() }
+            } else {
+                null
+            },
+            onVrControlsClick = if (playerController?.supportsNativeVrPlayback == true) { { showVrCinemaControls = true } } else null,
             parentalWarnings = parentalWarnings,
             showParentalGuide = showParentalGuide,
             onParentalGuideAnimationComplete = { showParentalGuide = false },
@@ -952,6 +973,13 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 controlsVisible = true
                 controlsActivityTick += 1
             },
+        )
+    }
+    if (showVrCinemaControls) {
+        VrCinemaControlsDialog(
+            placement = vrCinemaPlacement,
+            onPlacementChange = { updateVrCinemaPlacement(it) },
+            onDismiss = { showVrCinemaControls = false },
         )
     }
     AnimatedVisibility(
@@ -1090,11 +1118,52 @@ private fun PlayerScreenRuntime.handlePlayerControlsAction(action: PlayerControl
     return true
 }
 
+internal fun PlayerScreenRuntime.cycleVrPlaybackMode(): Boolean {
+    if (playerController?.supportsNativeVrPlayback != true) return false
+    val nextMode = when (vrPlaybackMode) {
+        VrPlaybackMode.FLAT -> VrPlaybackMode.CINEMA
+        VrPlaybackMode.CINEMA -> if (streamMediaInfo.vrLayout != null) {
+            VrPlaybackMode.IMMERSIVE
+        } else VrPlaybackMode.FLAT
+        VrPlaybackMode.IMMERSIVE -> VrPlaybackMode.FLAT
+    }
+    val changed = playerController?.setVrPlayback(
+        nextMode, streamMediaInfo.vrLayout, vrCinemaPlacement,
+        streamMediaInfo.videoWidth, streamMediaInfo.videoHeight,
+    ) == true
+    if (changed) vrPlaybackMode = nextMode
+    return changed
+}
+
+internal fun PlayerScreenRuntime.updateVrCinemaPlacement(placement: VrCinemaPlacement) {
+    vrCinemaPlacement = placement
+    if (vrPlaybackMode != VrPlaybackMode.FLAT) {
+        playerController?.setVrPlayback(
+            vrPlaybackMode, streamMediaInfo.vrLayout, placement,
+            streamMediaInfo.videoWidth, streamMediaInfo.videoHeight,
+        )
+    }
+}
+
 internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: Double): Boolean {
     if (type.shouldLogPlayerControlsEvent()) {
         playerControlsLog.d { "event type=$type value=$value ${playerControlLogContext()}" }
     }
     when (type) {
+        "toggleVrPlayback" -> cycleVrPlaybackMode()
+        "vrPlacementReset" -> updateVrCinemaPlacement(VrCinemaPlacement())
+        "vrDistanceMeters" -> if (value.isFinite()) updateVrCinemaPlacement(
+            vrCinemaPlacement.copy(distanceMeters = value.toFloat().coerceIn(0.5f, 12f)),
+        )
+        "vrWidthMeters" -> if (value.isFinite()) updateVrCinemaPlacement(
+            vrCinemaPlacement.copy(widthMeters = value.toFloat().coerceIn(0.5f, 8f)),
+        )
+        "vrVerticalOffsetMeters" -> if (value.isFinite()) updateVrCinemaPlacement(
+            vrCinemaPlacement.copy(verticalOffsetMeters = value.toFloat().coerceIn(-2f, 2f)),
+        )
+        "vrYawDegrees" -> if (value.isFinite()) updateVrCinemaPlacement(
+            vrCinemaPlacement.copy(yawRadians = (value.toFloat().coerceIn(-180f, 180f) * kotlin.math.PI.toFloat()) / 180f),
+        )
         "cursorActivity" -> {
             if (!playerControlsLocked) {
                 controlsVisible = true

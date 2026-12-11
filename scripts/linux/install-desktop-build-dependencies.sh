@@ -10,6 +10,7 @@ base_packages=(
     dpkg-dev
     libgstreamer-plugins-base1.0-dev
     libgstreamer1.0-dev
+    libgl-dev
     libgtk-3-dev
     libmpv-dev
     libopenxr-dev

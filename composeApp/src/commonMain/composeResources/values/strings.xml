@@ -2741,4 +2741,14 @@
     </plurals>
     <string name="player_android_libmpv_output_gpu_next_desc">Modern libmpv renderer with higher quality processing.</string>
     <string name="player_android_libmpv_output_gpu_desc">Compatibility renderer for devices that have issues with GPU next.</string>
+    <string name="vr_playback_enable">Enable VR playback</string>
+    <string name="vr_playback_exit">Exit VR playback</string>
+    <string name="vr_cinema_position">VR position</string>
+    <string name="vr_cinema_position_title">VR cinema position</string>
+    <string name="vr_cinema_distance">Distance</string>
+    <string name="vr_cinema_screen_width">Screen width</string>
+    <string name="vr_cinema_height">Height</string>
+    <string name="vr_cinema_rotation">Rotation</string>
+    <string name="vr_cinema_done">Done</string>
+    <string name="vr_cinema_reset">Reset</string>
 </resources>

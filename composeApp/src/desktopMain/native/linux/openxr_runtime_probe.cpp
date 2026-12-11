@@ -1,3 +1,9 @@
+#define XR_USE_GRAPHICS_API_OPENGL
+#define XR_USE_GRAPHICS_API_VULKAN
+#define XR_USE_PLATFORM_XLIB
+#include <X11/Xlib.h>
+#include <GL/gl.h>
+#include <GL/glx.h>
 #include <jni.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
@@ -111,11 +117,10 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
     applicationInfo.engineVersion = 1;
     applicationInfo.apiVersion = requirements.minApiVersionSupported;
 
-    const char *instanceExtensions[] = {};
     VkInstanceCreateInfo vulkanInstanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     vulkanInstanceInfo.pApplicationInfo = &applicationInfo;
     vulkanInstanceInfo.enabledExtensionCount = 0;
-    vulkanInstanceInfo.ppEnabledExtensionNames = instanceExtensions;
+    vulkanInstanceInfo.ppEnabledExtensionNames = nullptr;
 
     XrVulkanInstanceCreateInfoKHR xrVulkanInstanceInfo{
         XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
@@ -215,6 +220,105 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
     return "available";
 }
 
+std::string openGlRequirements(XrInstance instance, XrSystemId systemId) {
+    PFN_xrGetOpenGLGraphicsRequirementsKHR getRequirements = nullptr;
+    XrResult result = xrGetInstanceProcAddr(
+        instance,
+        "xrGetOpenGLGraphicsRequirementsKHR",
+        reinterpret_cast<PFN_xrVoidFunction *>(&getRequirements));
+    if (XR_FAILED(result) || getRequirements == nullptr) {
+        return "unavailable:requirements-function=" + resultName(instance, result);
+    }
+
+    XrGraphicsRequirementsOpenGLKHR requirements{
+        XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR};
+    result = getRequirements(instance, systemId, &requirements);
+    if (XR_FAILED(result)) {
+        return "unavailable:requirements=" + resultName(instance, result);
+    }
+
+    return "available:min=" +
+        std::to_string(XR_VERSION_MAJOR(requirements.minApiVersionSupported)) + "." +
+        std::to_string(XR_VERSION_MINOR(requirements.minApiVersionSupported)) +
+        ";max=" +
+        std::to_string(XR_VERSION_MAJOR(requirements.maxApiVersionSupported)) + "." +
+        std::to_string(XR_VERSION_MINOR(requirements.maxApiVersionSupported));
+}
+
+std::string openGlSessionProbe(XrInstance instance, XrSystemId systemId) {
+    Display *display = XOpenDisplay(nullptr);
+    if (display == nullptr) return "unavailable:xopen-display";
+
+    int framebufferAttributes[] = {
+        GLX_X_RENDERABLE, True,
+        GLX_DRAWABLE_TYPE, GLX_PBUFFER_BIT | GLX_WINDOW_BIT,
+        GLX_RENDER_TYPE, GLX_RGBA_BIT,
+        GLX_RED_SIZE, 8,
+        GLX_GREEN_SIZE, 8,
+        GLX_BLUE_SIZE, 8,
+        GLX_ALPHA_SIZE, 8,
+        None,
+    };
+    int configCount = 0;
+    GLXFBConfig *configs = glXChooseFBConfig(
+        display, DefaultScreen(display), framebufferAttributes, &configCount);
+    if (configs == nullptr || configCount == 0) {
+        if (configs != nullptr) XFree(configs);
+        XCloseDisplay(display);
+        return "unavailable:glx-framebuffer-config";
+    }
+
+    const GLXFBConfig config = configs[0];
+    int drawableAttributes[] = {GLX_PBUFFER_WIDTH, 16, GLX_PBUFFER_HEIGHT, 16, None};
+    const GLXPbuffer drawable = glXCreatePbuffer(display, config, drawableAttributes);
+    if (drawable == 0) {
+        XFree(configs);
+        XCloseDisplay(display);
+        return "unavailable:glx-pbuffer";
+    }
+
+    GLXContext context = glXCreateNewContext(display, config, GLX_RGBA_TYPE, nullptr, True);
+    if (context == nullptr) {
+        glXDestroyPbuffer(display, drawable);
+        XFree(configs);
+        XCloseDisplay(display);
+        return "unavailable:glx-context";
+    }
+    if (!glXMakeContextCurrent(display, drawable, drawable, context)) {
+        glXDestroyContext(display, context);
+        glXDestroyPbuffer(display, drawable);
+        XFree(configs);
+        XCloseDisplay(display);
+        return "unavailable:glx-make-current";
+    }
+
+    XrGraphicsBindingOpenGLXlibKHR binding{
+        XR_TYPE_GRAPHICS_BINDING_OPENGL_XLIB_KHR};
+    int visualId = 0;
+    glXGetFBConfigAttrib(display, config, GLX_VISUAL_ID, &visualId);
+    binding.xDisplay = display;
+    binding.visualid = static_cast<uint32_t>(visualId);
+    binding.glxFBConfig = config;
+    binding.glxDrawable = drawable;
+    binding.glxContext = context;
+
+    XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO};
+    sessionInfo.next = &binding;
+    sessionInfo.systemId = systemId;
+    XrSession session = XR_NULL_HANDLE;
+    const XrResult result = xrCreateSession(instance, &sessionInfo, &session);
+    const std::string status = XR_SUCCEEDED(result)
+        ? "available"
+        : "unavailable:create-session=" + resultName(instance, result);
+    if (session != XR_NULL_HANDLE) xrDestroySession(session);
+    glXMakeContextCurrent(display, None, None, nullptr);
+    glXDestroyContext(display, context);
+    glXDestroyPbuffer(display, drawable);
+    XFree(configs);
+    XCloseDisplay(display);
+    return status;
+}
+
 std::string runtimeStatus() {
     uint32_t extensionCount = 0;
     XrResult result = xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionCount, nullptr);
@@ -228,11 +332,13 @@ std::string runtimeStatus() {
     std::ostringstream extensionList;
     bool firstExtension = true;
     bool hasVulkanEnable2 = false;
+    bool hasOpenGlEnable = false;
     for (const auto &extension : extensions) {
         if (!firstExtension) extensionList << ',';
         firstExtension = false;
         extensionList << extension.extensionName << ':' << extension.extensionVersion;
         hasVulkanEnable2 |= std::strcmp(extension.extensionName, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME) == 0;
+        hasOpenGlEnable |= std::strcmp(extension.extensionName, XR_KHR_OPENGL_ENABLE_EXTENSION_NAME) == 0;
     }
 
     XrInstance instance = XR_NULL_HANDLE;
@@ -243,11 +349,11 @@ std::string runtimeStatus() {
     createInfo.applicationInfo.engineVersion = 1;
     createInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
 
-    const char *enabledExtensions[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
-    if (hasVulkanEnable2) {
-        createInfo.enabledExtensionCount = 1;
-        createInfo.enabledExtensionNames = enabledExtensions;
-    }
+    std::vector<const char *> enabledExtensions;
+    if (hasVulkanEnable2) enabledExtensions.push_back(XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME);
+    if (hasOpenGlEnable) enabledExtensions.push_back(XR_KHR_OPENGL_ENABLE_EXTENSION_NAME);
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size());
+    createInfo.enabledExtensionNames = enabledExtensions.data();
 
     result = xrCreateInstance(&createInfo, &instance);
     if (XR_FAILED(result)) return failure(XR_NULL_HANDLE, "create-instance", result);
@@ -263,6 +369,7 @@ std::string runtimeStatus() {
             << '.' << XR_VERSION_PATCH(instanceProperties.runtimeVersion)
             << ";extensions=" << (extensionList.str().empty() ? "none" : extensionList.str())
             << ";vulkan-enable2=" << (hasVulkanEnable2 ? "supported" : "unavailable");
+    details << ";opengl-enable=" << (hasOpenGlEnable ? "supported" : "unavailable");
 
     XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO};
     systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -273,6 +380,9 @@ std::string runtimeStatus() {
         appendDiagnostic(details.str());
         xrDestroyInstance(instance);
         return details.str();
+    }
+    if (hasOpenGlEnable) {
+        details << ";opengl-requirements=" << openGlRequirements(instance, systemId);
     }
 
     XrSystemProperties systemProperties{XR_TYPE_SYSTEM_PROPERTIES};
@@ -336,6 +446,11 @@ std::string runtimeStatus() {
         details << ";session-probe=" << sessionProbe(instance, systemId);
     } else {
         details << ";session-probe=disabled";
+    }
+    if (std::getenv("NUVIO_OPENXR_SESSION_PROBE") != nullptr && hasOpenGlEnable) {
+        details << ";opengl-session-probe=" << openGlSessionProbe(instance, systemId);
+    } else {
+        details << ";opengl-session-probe=disabled";
     }
 
     appendDiagnostic("status=available scope=runtime-system;" + details.str().substr(std::string("available:").size()));

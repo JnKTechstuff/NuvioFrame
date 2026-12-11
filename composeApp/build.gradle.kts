@@ -698,6 +698,7 @@ val buildMacosPlayerBridge = tasks.register<Exec>("buildMacosPlayerBridge") {
 // build host (all provided by the Nix dev shell).
 val isLinuxHost = System.getProperty("os.name").contains("linux", ignoreCase = true)
 val linuxPlayerBridgeSource = layout.projectDirectory.file("src/desktopMain/native/linux/player_bridge.cpp")
+val linuxOpenXrRendererSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_mpv_renderer.cpp")
 val linuxPlayerBridgeOutput = layout.buildDirectory.file("native/linux/libplayer_bridge.so")
 val linuxPlayerBridgeJavaHome = providers.systemProperty("java.home").get()
 val linuxPlayerBridgeSourceFile = linuxPlayerBridgeSource.asFile
@@ -708,13 +709,16 @@ val linuxPlayerBridgeCpuFlags = if (isLinuxHost && normalizedLinuxArch(System.ge
 } else {
     ""
 }
+val linuxVrBridgeEnabled = isLinuxHost && normalizedLinuxArch(System.getProperty("os.arch")) == "aarch64"
 val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     notCompatibleWithConfigurationCache("Builds a host-local player bridge against system libmpv.")
     enabled = isLinuxHost
     inputs.file(linuxPlayerBridgeSourceFile)
+    if (linuxVrBridgeEnabled) inputs.file(linuxOpenXrRendererSource)
     inputs.property("cpuFlags", linuxPlayerBridgeCpuFlags)
     outputs.file(linuxPlayerBridgeOutputFile)
     val src = linuxPlayerBridgeSourceFile.absolutePath
+    val vrSrc = linuxOpenXrRendererSource.asFile.absolutePath
     val out = linuxPlayerBridgeOutputFile.absolutePath
     val outParent = linuxPlayerBridgeOutputFile.parentFile
     val jni = "$linuxPlayerBridgeJavaHome/include"
@@ -723,10 +727,10 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
         "bash", "-c",
         "c++ -std=c++17 -shared -fPIC -O2 " +
             "-I'$jni' -I'$jni/linux' " +
-            "$(pkg-config --cflags mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext) " +
+        "$(pkg-config --cflags mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""}) " +
             "$linuxPlayerBridgeCpuFlags " +
-            "'$src' -o '$out' " +
-            "$(pkg-config --libs mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext) -lpthread",
+            "'$src' ${if (linuxVrBridgeEnabled) "'$vrSrc'" else ""} -o '$out' " +
+            "$(pkg-config --libs mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""}) -lpthread",
     )
 }
 
@@ -747,7 +751,7 @@ val buildLinuxOpenXrProbe = tasks.register<Exec>("buildLinuxOpenXrProbe") {
     commandLine(
         "bash", "-c",
         "c++ -std=c++17 -shared -fPIC -O2 -I'$jni' -I'$jni/linux' '$src' -o '$out' " +
-            "$(pkg-config --cflags --libs openxr) -lvulkan",
+        "$(pkg-config --cflags --libs openxr gl x11) -lvulkan",
     )
 }
 
