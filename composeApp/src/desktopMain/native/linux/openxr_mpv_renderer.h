@@ -9,6 +9,8 @@
 
 namespace nuvio {
 
+class OpenXrMpvRendererImpl;
+
 enum class VrDisplayMode : int { Flat = 0, Cinema = 1, Immersive = 2 };
 enum class VrProjectionType : int { None = 0, Equirect180 = 1, Equirect360 = 2, Fisheye = 3 };
 enum class VrStereoLayout : int {
@@ -46,9 +48,8 @@ public:
     void stop();
 
 private:
-    class Impl;
-    explicit OpenXrMpvRenderer(std::unique_ptr<Impl> impl);
-    std::unique_ptr<Impl> impl_;
+    explicit OpenXrMpvRenderer(std::unique_ptr<OpenXrMpvRendererImpl> impl);
+    std::unique_ptr<OpenXrMpvRendererImpl> impl_;
 };
 
 } // namespace nuvio

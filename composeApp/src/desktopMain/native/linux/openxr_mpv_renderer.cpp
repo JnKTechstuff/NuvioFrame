@@ -160,12 +160,14 @@ void main() {
 
 } // namespace
 
-class OpenXrMpvRenderer::Impl {
+class OpenXrMpvRendererImpl {
 public:
-    Impl(mpv_handle *mpv, Window hostWindow, LogCallback log)
+    using LogCallback = OpenXrMpvRenderer::LogCallback;
+
+    OpenXrMpvRendererImpl(mpv_handle *mpv, Window hostWindow, LogCallback log)
         : mpv_(mpv), hostWindow_(hostWindow), log_(std::move(log)) {}
 
-    ~Impl() { stop(); }
+    ~OpenXrMpvRendererImpl() { stop(); }
 
     bool start(std::string *error) {
         thread_ = std::thread([this] { renderThread(); });
@@ -226,7 +228,7 @@ private:
     };
 
     static void mpvUpdate(void *opaque) {
-        auto *self = static_cast<Impl *>(opaque);
+        auto *self = static_cast<OpenXrMpvRendererImpl *>(opaque);
         self->frameDirty_.store(true);
         self->cv_.notify_one();
     }
@@ -965,7 +967,8 @@ private:
     std::atomic<bool> frameDirty_{true};
 };
 
-OpenXrMpvRenderer::OpenXrMpvRenderer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+OpenXrMpvRenderer::OpenXrMpvRenderer(std::unique_ptr<OpenXrMpvRendererImpl> impl)
+    : impl_(std::move(impl)) {}
 
 std::unique_ptr<OpenXrMpvRenderer> OpenXrMpvRenderer::create(
     mpv_handle *mpv, Window hostWindow, LogCallback log, std::string *error) {
@@ -973,7 +976,7 @@ std::unique_ptr<OpenXrMpvRenderer> OpenXrMpvRenderer::create(
         if (error) *error = "OpenXR renderer requires an initialized mpv player and X11 host window";
         return nullptr;
     }
-    auto impl = std::make_unique<Impl>(mpv, hostWindow, std::move(log));
+    auto impl = std::make_unique<OpenXrMpvRendererImpl>(mpv, hostWindow, std::move(log));
     if (!impl->start(error)) return nullptr;
     return std::unique_ptr<OpenXrMpvRenderer>(new OpenXrMpvRenderer(std::move(impl)));
 }
