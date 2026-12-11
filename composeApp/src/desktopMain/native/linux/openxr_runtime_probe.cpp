@@ -5,9 +5,9 @@
 #include <GL/gl.h>
 #include <GL/glx.h>
 #include <jni.h>
+#include <vulkan/vulkan.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
-#include <vulkan/vulkan.h>
 
 #ifndef XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME
 #define XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME "XR_KHR_vulkan_enable2"
