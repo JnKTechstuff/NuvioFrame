@@ -103,8 +103,8 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
         return "unavailable:create-vulkan-device-function";
     }
 
-    XrVulkanGraphicsRequirements2KHR requirements{
-        XR_TYPE_VULKAN_GRAPHICS_REQUIREMENTS2_KHR};
+    XrGraphicsRequirementsVulkan2KHR requirements{
+        XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR};
     result = getRequirements(instance, systemId, &requirements);
     if (XR_FAILED(result)) {
         return "unavailable:vulkan-requirements=" + resultName(instance, result);
@@ -132,7 +132,7 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
     VkInstance vulkanInstance = VK_NULL_HANDLE;
     VkResult vulkanResult = VK_SUCCESS;
     result = createVulkanInstance(
-        instance, &xrVulkanInstanceInfo, &vulkanResult, &vulkanInstance);
+        instance, &xrVulkanInstanceInfo, &vulkanInstance, &vulkanResult);
     if (XR_FAILED(result) || vulkanResult != VK_SUCCESS || vulkanInstance == VK_NULL_HANDLE) {
         return "unavailable:create-vulkan-instance=" + resultName(instance, result) +
                ";vk-result=" + std::to_string(static_cast<int>(vulkanResult));
@@ -189,7 +189,7 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
     VkDevice vulkanDevice = VK_NULL_HANDLE;
     vulkanResult = VK_SUCCESS;
     result = createVulkanDevice(
-        instance, &xrVulkanDeviceInfo, &vulkanResult, &vulkanDevice);
+        instance, &xrVulkanDeviceInfo, &vulkanDevice, &vulkanResult);
     if (XR_FAILED(result) || vulkanResult != VK_SUCCESS || vulkanDevice == VK_NULL_HANDLE) {
         vkDestroyInstance(vulkanInstance, nullptr);
         return "unavailable:create-vulkan-device=" + resultName(instance, result) +
