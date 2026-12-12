@@ -189,7 +189,7 @@ jobs:
         run: |
           set -euo pipefail
           app_root="${GITHUB_WORKSPACE}/scripts/linux/nuvio-app-root"
-          bundle="NuvioFrame-${RELEASE_VERSION}-VR-Testing-build-${GITHUB_RUN_NUMBER}-aarch64.flatpak"
+          bundle="NuvioFrame ${RELEASE_VERSION}.flatpak"
           mkdir -p "${app_root}"
           cp -a composeApp/build/compose/binaries/main-release/app/Nuvio/. "${app_root}/"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -205,8 +205,8 @@ jobs:
       - name: Upload Steam Frame ARM64 Flatpak
         uses: actions/upload-artifact@v4
         with:
-          name: NuvioFrame-${{ inputs.version || '0.01' }}-VR-Testing-build-${{ github.run_number }}-aarch64
-          path: NuvioFrame-${{ inputs.version || '0.01' }}-VR-Testing-build-${{ github.run_number }}-aarch64.flatpak
+          name: NuvioFrame ${{ inputs.version || '0.01' }}
+          path: NuvioFrame ${{ inputs.version || '0.01' }}.flatpak
           if-no-files-found: error
           retention-days: 30
 
@@ -224,7 +224,7 @@ jobs:
             Install by copying the attached `.flatpak` file to Steam Frame, opening it with Discover, and choosing Install from local source.
             
             This release uses native Linux ARM64 packaging, Vulkan X11 rendering preference, and V4L2 M2M hardware decoding where supported.
-          files: NuvioFrame-${{ inputs.version || '0.01' }}-VR-Testing-build-${{ github.run_number }}-aarch64.flatpak
+          files: NuvioFrame ${{ inputs.version || '0.01' }}.flatpak
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
