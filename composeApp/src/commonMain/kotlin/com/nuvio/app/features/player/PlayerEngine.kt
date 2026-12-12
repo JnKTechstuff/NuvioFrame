@@ -5,6 +5,15 @@ import androidx.compose.ui.Modifier
 import com.nuvio.app.features.streams.StreamBadge
 
 interface PlayerEngineController {
+    /** Native immersive rendering is currently supported by the Steam Frame Linux ARM64 player only. */
+    val supportsNativeVrPlayback: Boolean get() = false
+    fun setVrPlayback(
+        mode: VrPlaybackMode,
+        layout: VrVideoLayout?,
+        placement: VrCinemaPlacement,
+        videoWidth: Int? = null,
+        videoHeight: Int? = null,
+    ): Boolean = false
     val playbackEngine: AndroidPlaybackEngine? get() = null
     fun play()
     fun pause()
@@ -344,6 +353,20 @@ data class PlayerControlsState(
     val subtitleSyncStatusTitle: String = "Auto sync status",
     val streamInfoLabel: String = "Stream info",
     val streamInfoSections: List<PlayerControlInfoSection> = emptyList(),
+    val vrPlaybackAvailable: Boolean = false,
+    val vrPlaybackMode: String = "FLAT",
+    val vrPlaybackEnableLabel: String = "Enable VR playback",
+    val vrPlaybackExitLabel: String = "Exit VR playback",
+    val vrPositionLabel: String = "VR position",
+    val vrPositionTitle: String = "VR cinema position",
+    val vrDistanceLabel: String = "Distance",
+    val vrScreenWidthLabel: String = "Screen width",
+    val vrHeightLabel: String = "Height",
+    val vrRotationLabel: String = "Rotation",
+    val vrDistanceMeters: Float = 3f,
+    val vrWidthMeters: Float = 2.4f,
+    val vrVerticalOffsetMeters: Float = 0f,
+    val vrYawDegrees: Float = 0f,
 )
 
 data class PlayerControlFilterItem(

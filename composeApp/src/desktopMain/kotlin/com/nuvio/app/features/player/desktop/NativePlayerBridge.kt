@@ -90,6 +90,12 @@ internal object NativePlayerBridge {
     external fun setVolume(handle: Long, level: Float)
     external fun volume(handle: Long): Float
     external fun setResizeMode(handle: Long, mode: Int)
+    external fun supportsVrPlayback(handle: Long): Boolean
+    external fun setVrPlayback(
+        handle: Long, mode: Int, projection: Int, stereo: Int,
+        distanceMeters: Float, widthMeters: Float, verticalOffsetMeters: Float, yawRadians: Float,
+        videoWidth: Int, videoHeight: Int,
+    ): Boolean
     external fun durationMs(handle: Long): Long
     external fun positionMs(handle: Long): Long
     external fun bufferedPositionMs(handle: Long): Long

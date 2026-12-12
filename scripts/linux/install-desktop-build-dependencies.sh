@@ -10,8 +10,11 @@ base_packages=(
     dpkg-dev
     libgstreamer-plugins-base1.0-dev
     libgstreamer1.0-dev
+    libgl-dev
     libgtk-3-dev
     libmpv-dev
+    libopenxr-dev
+    libvulkan-dev
     libwebkit2gtk-4.1-dev
     libx11-dev
     libxcomposite-dev

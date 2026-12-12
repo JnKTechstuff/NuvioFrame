@@ -27,6 +27,8 @@ const nextEpisodeButton = document.getElementById("nextEpisodeButton");
 const nextEpisodeButtonLabel = document.getElementById("nextEpisodeButtonLabel");
 const fullscreenButton = document.getElementById("fullscreenButton");
 const pipButton = document.getElementById("pipButton");
+const vrPlaybackButton = document.getElementById("vrPlaybackButton");
+const vrControlsButton = document.getElementById("vrControlsButton");
 const fullscreenIcon = document.getElementById("fullscreenIcon");
 const title = document.getElementById("title");
 const episode = document.getElementById("episode");
@@ -91,6 +93,17 @@ const chapterList = document.getElementById("chapterList");
 const audioModal = document.getElementById("audioModal");
 const subtitleModal = document.getElementById("subtitleModal");
 const speedModal = document.getElementById("speedModal");
+const vrModal = document.getElementById("vrModal");
+const vrDistanceInput = document.getElementById("vrDistanceInput");
+const vrWidthInput = document.getElementById("vrWidthInput");
+const vrHeightInput = document.getElementById("vrHeightInput");
+const vrYawInput = document.getElementById("vrYawInput");
+const vrDistanceValue = document.getElementById("vrDistanceValue");
+const vrWidthValue = document.getElementById("vrWidthValue");
+const vrHeightValue = document.getElementById("vrHeightValue");
+const vrYawValue = document.getElementById("vrYawValue");
+const vrResetButton = document.getElementById("vrResetButton");
+const vrDoneButton = document.getElementById("vrDoneButton");
 const speedOptionList = document.getElementById("speedOptionList");
 const speedPanelTitle = document.getElementById("speedPanelTitle");
 const audioPanelTitle = document.getElementById("audioPanelTitle");
@@ -1074,6 +1087,7 @@ const modalByName = {
   episodes: episodesModal,
   chapters: chaptersModal,
   streamInfo: streamInfoModal,
+  vr: vrModal,
   submitIntro: submitIntroModal,
   p2pConsent: p2pConsentModal,
   party: partyModal,
@@ -2399,6 +2413,40 @@ const renderStreamInfoModal = () => {
   });
 };
 
+const renderVrModal = () => {
+  const fields = [
+    ["vrPositionTitle", state.vrPositionTitle || "VR screen position"],
+    ["vrDistanceLabel", state.vrDistanceLabel || "Distance"],
+    ["vrScreenWidthLabel", state.vrScreenWidthLabel || "Screen width"],
+    ["vrHeightLabel", state.vrHeightLabel || "Height"],
+    ["vrRotationLabel", state.vrRotationLabel || "Rotation"],
+  ];
+  fields.forEach(([id, value]) => { const el = document.getElementById(id); if (el) el.textContent = value; });
+  vrDistanceInput.value = String(state.vrDistanceMeters ?? 3);
+  vrWidthInput.value = String(state.vrWidthMeters ?? 3);
+  vrHeightInput.value = String(state.vrVerticalOffsetMeters ?? 0);
+  vrYawInput.value = String(state.vrYawDegrees ?? 0);
+  vrDistanceValue.textContent = `${Number(vrDistanceInput.value).toFixed(1)} m`;
+  vrWidthValue.textContent = `${Number(vrWidthInput.value).toFixed(1)} m`;
+  vrHeightValue.textContent = `${Number(vrHeightInput.value).toFixed(1)} m`;
+  vrYawValue.textContent = `${Math.round(Number(vrYawInput.value))}°`;
+  vrResetButton.textContent = state.resetLabel || "Reset";
+  vrDoneButton.textContent = state.panelCloseLabel || "Done";
+};
+
+[[vrDistanceInput, vrDistanceValue, "vrDistanceMeters", value => `${Number(value).toFixed(1)} m`],
+ [vrWidthInput, vrWidthValue, "vrWidthMeters", value => `${Number(value).toFixed(1)} m`],
+ [vrHeightInput, vrHeightValue, "vrVerticalOffsetMeters", value => `${Number(value).toFixed(1)} m`],
+ [vrYawInput, vrYawValue, "vrYawDegrees", value => `${Math.round(Number(value))}°`]
+].forEach(([input, output, eventType, format]) => {
+  input.addEventListener("input", () => {
+    output.textContent = format(input.value);
+    send(eventType, Number(input.value));
+  });
+});
+vrResetButton.addEventListener("click", () => send("vrPlacementReset", 0));
+vrDoneButton.addEventListener("click", () => closePlayerModal());
+
 const renderChaptersModal = (modalOpened = false) => {
   const chapters = Array.isArray(state.chapters) ? state.chapters : [];
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
@@ -2504,6 +2552,7 @@ const renderActiveModal = (modalOpened = false) => {
   if (activeModal === "episodes") renderEpisodesModal(modalOpened);
   if (activeModal === "chapters") renderChaptersModal(modalOpened);
   if (activeModal === "streamInfo") renderStreamInfoModal();
+  if (activeModal === "vr") renderVrModal();
   if (activeModal === "submitIntro") renderSubmitIntroModal();
   if (activeModal === "p2pConsent") renderP2pConsentModal();
   if (activeModal === "party") renderPartyModal();
@@ -2898,6 +2947,16 @@ const renderChrome = () => {
 
   setVisible(submitIntroButton, Boolean(state.showSubmitIntro));
   setVisible(videoSettingsButton, Boolean(state.showVideoSettings));
+  setVisible(vrPlaybackButton, Boolean(state.vrPlaybackAvailable));
+  setVisible(vrControlsButton, Boolean(state.vrPlaybackAvailable && state.vrPlaybackMode !== "FLAT"));
+  const vrModeLabel = state.vrPlaybackMode === "FLAT"
+    ? (state.vrPlaybackEnableLabel || "Enable VR playback")
+    : (state.vrPlaybackExitLabel || "Exit VR playback");
+  setAttr(vrPlaybackButton, "aria-label", vrModeLabel);
+  setAttr(vrPlaybackButton, "title", vrModeLabel);
+  setAttr(vrPlaybackButton, "aria-pressed", state.vrPlaybackMode !== "FLAT" ? "true" : "false");
+  setAttr(vrControlsButton, "aria-label", state.vrPositionTitle || "VR screen position");
+  setAttr(vrControlsButton, "title", state.vrPositionTitle || "VR screen position");
   setVisible(sourcesButton, Boolean(state.showSources));
   setVisible(episodesButton, Boolean(state.showEpisodes));
   const hasChapters = Array.isArray(state.chapters) && state.chapters.length > 0;
@@ -3309,6 +3368,14 @@ document.querySelectorAll("[data-command]").forEach(button => {
     }
     if (command === "speed") {
       openPlayerModal("speed");
+      return;
+    }
+    if (command === "vrPlayback") {
+      send("toggleVrPlayback", 0);
+      return;
+    }
+    if (command === "vrControls") {
+      openPlayerModal("vr");
       return;
     }
     if (command === "sources") {
