@@ -80,9 +80,10 @@ jobs:
       - name: Restore Flatpak dependency cache
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cache/flatpak-builder
-            ${{ runner.temp }}/nuvio-flatpak-build
+          # Cache downloaded source archives, but keep the actual build tree fresh.
+          # flatpak-builder rejects a pre-existing app dir unless force-clean is used;
+          # ccache (above) retains compiler outputs without caching stale CMake/Ninja state.
+          path: ~/.cache/flatpak-builder
           key: flatpak-builder-aarch64-v1-${{ hashFiles('scripts/linux/nuvio-flatpak.yml') }}
           restore-keys: |
             flatpak-builder-aarch64-v1-
