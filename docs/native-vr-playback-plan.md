@@ -45,13 +45,20 @@ The detection result is metadata only until the native VR renderer is available.
 
 ## Native renderer implementation
 
-The Linux ARM64 player now tries one libmpv render-API output first. It creates one app-owned GLX context, renders the existing mpv instance to the desktop child window in flat mode, and uses OpenXR swapchains when cinema or immersive mode is selected. Decoder settings stay on the existing mpv core; no second player or video-frame CPU readback is added. If render-API startup fails, the bridge recreates mpv with the existing embedded `vo=gpu` output and hides the VR controls.
+The Linux ARM64 player uses the clean baseline's embedded Vulkan `vo=gpu` output when no usable OpenXR runtime and headset are available. When OpenXR is available, it tries one libmpv render-API output first. That path creates an app-owned GLX context, renders the existing mpv instance to the desktop child window in flat mode, and uses OpenXR swapchains when cinema or immersive mode is selected. Decoder settings stay on the existing mpv core; no second player or video-frame CPU readback is added. If render-API startup fails, the bridge recreates mpv with the existing embedded `vo=gpu` output and hides the VR controls.
 
 The player action cycles through virtual cinema, immersive projection when the current stream has recognized VR metadata, then flat playback. Cinema placement controls change distance, screen width, height and yaw. Immersive rendering supports equirectangular 180°/360° and fisheye projection, mono/SBS/TB eye layouts, head-tracked view rays and yaw adjustment. Metadata detection uses the current filename and frame dimensions; unusual filenames can therefore require future manual layout selection.
 
 OpenXR initialization stays dormant until the user enables a VR mode. It checks the runtime's OpenGL extension and GL version requirements, uses frame pacing and swapchain ownership calls, and returns to flat mode after runtime/render errors. Flatpak packaging includes the Khronos loader and grants read-only access to Steam Frame's host SteamVR runtime manifest and OpenXR config. If SteamVR is not installed or discoverable, normal flat playback remains available.
 
-This branch has source implementation only until the ARM64 build completes. OpenGL OpenXR behavior must still be validated on the headset; a [ValveSoftware/SteamOS report](https://github.com/ValveSoftware/SteamOS/issues/3065) describes GPU hangs in some OpenGL OpenXR apps on SteamOS 0.5.8, so Steam Frame testing remains necessary even after a successful build.
+The ARM64 build validates compilation and packaging. OpenGL OpenXR behavior still needs headset testing; a [ValveSoftware/SteamOS report](https://github.com/ValveSoftware/SteamOS/issues/3065) describes GPU hangs in some OpenGL OpenXR apps on SteamOS 0.5.8.
+
+### Diagnostics for new playback features
+
+- Record mode changes and runtime failures with a stable `event=` label in `steamframe-hwdec.log`. Include the active video output, decoder and graphics backend where relevant.
+- Log renderer identity once at startup. Record frame counts, render time and failures at a low rate so a lag report can distinguish decoder stalls from rendering stalls.
+- Record playback decoder state and dropped-frame counters every 10 seconds. Keep the heavier per-frame and system metrics behind `NUVIO_STEAMFRAME_DIAGNOSTICS=1`.
+- Exclude stream URLs, credentials, subtitles and personal data from diagnostic lines. Include enough context to reproduce headset failures without exposing media access details.
 
 ### Render-thread invariants
 

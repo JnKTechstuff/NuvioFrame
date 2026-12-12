@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #if defined(__aarch64__)
 #include "openxr_mpv_renderer.h"
+#include <openxr/openxr.h>
 #endif
 
 #include <gtk/gtk.h>
@@ -2361,9 +2362,21 @@ void runEventLoop(Player *player) {
     JNIEnv *env = nullptr;
     if (gVm && gVm->AttachCurrentThreadAsDaemon((void **)&env, nullptr) != JNI_OK) env = nullptr;
     auto nextMetrics = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    auto nextPlaybackHealth = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (player->running.load()) {
         mpv_event *event = mpv_wait_event(player->mpv, 0.05);
         const auto now = std::chrono::steady_clock::now();
+#if defined(__aarch64__)
+        if (now >= nextPlaybackHealth) {
+            appendHardwareDiagnosticLine("info", "nuvio-playback",
+                "event=HEALTH vo=" + diagnosticProperty(player->mpv, "current-vo") +
+                " hwdec=" + diagnosticProperty(player->mpv, "hwdec-current") +
+                " video-pts=" + diagnosticProperty(player->mpv, "video-pts") +
+                " drops=" + diagnosticProperty(player->mpv, "frame-drop-count") +
+                " decoder-drops=" + diagnosticProperty(player->mpv, "decoder-frame-drop-count"));
+            nextPlaybackHealth = now + std::chrono::seconds(10);
+        }
+#endif
         if (steamFrameDiagnosticsEnabled() && now >= nextMetrics) {
             const auto metricsStart = std::chrono::steady_clock::now();
             appendPlaybackMetrics(player->mpv);
@@ -2445,6 +2458,11 @@ void runEventLoop(Player *player) {
                 }
                 break;
             case MPV_EVENT_VIDEO_RECONFIG:
+                appendHardwareDiagnosticLine("info", "nuvio-playback",
+                    "event=VIDEO_RECONFIG vo=" + diagnosticProperty(player->mpv, "current-vo") +
+                    " hwdec=" + diagnosticProperty(player->mpv, "hwdec-current") +
+                    " decoder=" + diagnosticProperty(player->mpv, "video-codec") +
+                    " output-pixfmt=" + diagnosticProperty(player->mpv, "video-out-params/pixelformat"));
                 if (steamFrameDiagnosticsEnabled()) {
                     appendHardwareDiagnosticLine("info", "nuvio-startup",
                         "event=VIDEO_RECONFIG " +
@@ -2465,6 +2483,11 @@ void runEventLoop(Player *player) {
                 break;
             case MPV_EVENT_PLAYBACK_RESTART:
                 player->firstFrameShown.store(true);
+                appendHardwareDiagnosticLine("info", "nuvio-playback",
+                    "event=PLAYBACK_RESTART vo=" + diagnosticProperty(player->mpv, "current-vo") +
+                    " hwdec=" + diagnosticProperty(player->mpv, "hwdec-current") +
+                    " drops=" + diagnosticProperty(player->mpv, "frame-drop-count") +
+                    " decoder-drops=" + diagnosticProperty(player->mpv, "decoder-frame-drop-count"));
                 if (steamFrameDiagnosticsEnabled()) {
                     appendHardwareDiagnosticLine("info", "nuvio-startup",
                         "event=PLAYBACK_RESTART " +
@@ -2727,6 +2750,44 @@ JNIEXPORT jlong JNICALL NP(create)(
     const char *nativeHwdec = "v4l2m2m-copy,auto-safe";
     const char *preferredGpuCtx = "x11vk";
     const char *fallbackGpuCtx = "x11egl";
+    uint32_t xrExtensionCount = 0;
+    XrResult xrProbe = xrEnumerateInstanceExtensionProperties(
+        nullptr, 0, &xrExtensionCount, nullptr);
+    bool vrRuntimeAvailable = false;
+    if (!ctxPinned && XR_SUCCEEDED(xrProbe)) {
+        std::vector<XrExtensionProperties> xrExtensions(xrExtensionCount);
+        for (auto &extension : xrExtensions) extension.type = XR_TYPE_EXTENSION_PROPERTIES;
+        xrProbe = xrEnumerateInstanceExtensionProperties(
+            nullptr, xrExtensionCount, &xrExtensionCount, xrExtensions.data());
+        const bool hasOpenGl = XR_SUCCEEDED(xrProbe) && std::any_of(
+            xrExtensions.begin(), xrExtensions.end(), [](const auto &extension) {
+                return std::strcmp(extension.extensionName, "XR_KHR_opengl_enable") == 0;
+            });
+        if (XR_SUCCEEDED(xrProbe) && !hasOpenGl) xrProbe = XR_ERROR_EXTENSION_NOT_PRESENT;
+        if (hasOpenGl) {
+            XrInstanceCreateInfo instanceInfo{XR_TYPE_INSTANCE_CREATE_INFO};
+            std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
+            instanceInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+            const char *enabled[] = {"XR_KHR_opengl_enable"};
+            instanceInfo.enabledExtensionCount = 1;
+            instanceInfo.enabledExtensionNames = enabled;
+            XrInstance instance = XR_NULL_HANDLE;
+            xrProbe = xrCreateInstance(&instanceInfo, &instance);
+            if (XR_SUCCEEDED(xrProbe)) {
+                XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO};
+                systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+                XrSystemId system = XR_NULL_SYSTEM_ID;
+                xrProbe = xrGetSystem(instance, &systemInfo, &system);
+                vrRuntimeAvailable = XR_SUCCEEDED(xrProbe);
+                xrDestroyInstance(instance);
+            }
+        }
+    }
+    if (!vrRuntimeAvailable && !ctxPinned) {
+        appendHardwareDiagnosticLine("info", "nuvio-vr",
+            "OpenXR session unavailable (result=" + std::to_string(static_cast<int>(xrProbe)) +
+            "); using baseline X11 Vulkan playback");
+    }
 #else
     const char *nativeHwdec = "auto";
     const char *preferredGpuCtx = "x11egl";
@@ -2735,9 +2796,11 @@ JNIEXPORT jlong JNICALL NP(create)(
     struct Attempt { const char *ctx; const char *hwdec; const char *videoOutput; bool renderApi; };
     Attempt attempts[3] = {
 #if defined(__aarch64__)
-        {ctxPinned ? gpuCtxEnv : "", (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec,
-         ctxPinned ? "gpu" : "libmpv", !ctxPinned},
-        {ctxPinned ? gpuCtxEnv : preferredGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
+        {ctxPinned ? gpuCtxEnv : (vrRuntimeAvailable ? "" : preferredGpuCtx),
+         (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec,
+         vrRuntimeAvailable ? "libmpv" : "gpu", vrRuntimeAvailable},
+        {vrRuntimeAvailable ? preferredGpuCtx : fallbackGpuCtx,
+         (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
         {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
 #else
         {ctxPinned ? gpuCtxEnv : preferredGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
@@ -2747,7 +2810,7 @@ JNIEXPORT jlong JNICALL NP(create)(
     };
     int nAttempts =
 #if defined(__aarch64__)
-        (ctxPinned ? 1 : 3);
+        (ctxPinned ? 1 : (vrRuntimeAvailable ? 3 : 2));
 #else
         (ctxPinned ? 1 : 2);
 #endif

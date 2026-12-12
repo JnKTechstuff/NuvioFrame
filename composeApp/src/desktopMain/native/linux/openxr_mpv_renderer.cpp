@@ -266,10 +266,20 @@ private:
         }
         mpv_render_context_set_update_callback(mpvRender_, mpvUpdate, this);
         const char *glVersion = reinterpret_cast<const char *>(glGetString(GL_VERSION));
-        log("mpv OpenGL render context ready; GL=" + std::string(glVersion ? glVersion : "unknown"));
+        const char *glVendor = reinterpret_cast<const char *>(glGetString(GL_VENDOR));
+        const char *glRenderer = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
+        log("mpv OpenGL render context ready; GL=" + std::string(glVersion ? glVersion : "unknown") +
+            " vendor=" + (glVendor ? glVendor : "unknown") +
+            " renderer=" + (glRenderer ? glRenderer : "unknown"));
         finishInitialization(true, {});
 
         auto nextFlatFrame = std::chrono::steady_clock::now();
+        auto nextRenderHealth = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        uint64_t flatFrames = 0;
+        uint64_t xrFrames = 0;
+        uint64_t renderFailures = 0;
+        double totalRenderMs = 0.0;
+        double maxRenderMs = 0.0;
         while (!isStopping()) {
             VrPlaybackConfig config;
             uint64_t revision = 0;
@@ -312,7 +322,18 @@ private:
             }
 
             if (config.mode != VrDisplayMode::Flat && xrSession_ != XR_NULL_HANDLE) {
-                if (!renderXrFrame(config)) {
+                const bool wasRunning = sessionRunning_;
+                const auto frameStart = std::chrono::steady_clock::now();
+                const bool rendered = renderXrFrame(config);
+                const double renderMs = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - frameStart).count();
+                if (rendered && wasRunning) {
+                    ++xrFrames;
+                    totalRenderMs += renderMs;
+                    maxRenderMs = std::max(maxRenderMs, renderMs);
+                }
+                if (!rendered) {
+                    ++renderFailures;
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (!stopping_) {
                         config_.mode = VrDisplayMode::Flat;
@@ -327,13 +348,35 @@ private:
                 const auto now = std::chrono::steady_clock::now();
                 bool dirty = frameDirty_.exchange(false) || now >= nextFlatFrame;
                 if (dirty) {
-                    renderFlatFrame();
+                    const auto frameStart = std::chrono::steady_clock::now();
+                    const bool rendered = renderFlatFrame();
+                    const double renderMs = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - frameStart).count();
+                    if (rendered) {
+                        ++flatFrames;
+                        totalRenderMs += renderMs;
+                        maxRenderMs = std::max(maxRenderMs, renderMs);
+                    } else {
+                        ++renderFailures;
+                    }
                     nextFlatFrame = now + std::chrono::milliseconds(16);
                 }
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait_for(lock, std::chrono::milliseconds(12), [this] {
                     return stopping_ || frameDirty_.load() || configRevision_ > appliedRevision_;
                 });
+            }
+            if (std::chrono::steady_clock::now() >= nextRenderHealth) {
+                const uint64_t frameCount = flatFrames + xrFrames;
+                log("render-health mode=" + std::to_string(static_cast<int>(config.mode)) +
+                    " flat-frames=" + std::to_string(flatFrames) +
+                    " xr-frames=" + std::to_string(xrFrames) +
+                    " failures=" + std::to_string(renderFailures) +
+                    " avg-ms=" + std::to_string(frameCount ? totalRenderMs / frameCount : 0.0) +
+                    " max-ms=" + std::to_string(maxRenderMs));
+                flatFrames = xrFrames = renderFailures = 0;
+                totalRenderMs = maxRenderMs = 0.0;
+                nextRenderHealth = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             }
         }
 
@@ -844,11 +887,11 @@ private:
         return true;
     }
 
-    void renderFlatFrame() {
-        if (!display_ || !glxWindow_ || !context_ || !mpvRender_) return;
+    bool renderFlatFrame() {
+        if (!display_ || !glxWindow_ || !context_ || !mpvRender_) return false;
         XWindowAttributes attributes{};
         if (!XGetWindowAttributes(display_, hostWindow_, &attributes) ||
-            attributes.width <= 0 || attributes.height <= 0) return;
+            attributes.width <= 0 || attributes.height <= 0) return false;
         XMoveResizeWindow(display_, window_, 0, 0,
                           static_cast<unsigned int>(attributes.width),
                           static_cast<unsigned int>(attributes.height));
@@ -856,13 +899,16 @@ private:
         glXMakeCurrent(display_, glxWindow_, context_);
         glViewport(0, 0, attributes.width, attributes.height);
         mpv_opengl_fbo fbo{0, attributes.width, attributes.height, 0};
+        int flipY = 1;
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+            {MPV_RENDER_PARAM_FLIP_Y, &flipY},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
-        mpv_render_context_render(mpvRender_, params);
+        if (mpv_render_context_render(mpvRender_, params) < 0) return false;
         glXSwapBuffers(display_, glxWindow_);
         mpv_render_context_report_swap(mpvRender_);
+        return true;
     }
 
     void destroyOpenXr() {

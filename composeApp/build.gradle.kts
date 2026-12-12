@@ -739,15 +739,15 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
 val linuxOpenXrProbeSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_runtime_probe.cpp")
 val linuxOpenXrProbeOutput = layout.buildDirectory.file("native/linux/libnuvio_openxr_probe.so")
 val buildLinuxOpenXrProbe = tasks.register<Exec>("buildLinuxOpenXrProbe") {
-    notCompatibleWithConfigurationCache("Builds the optional native OpenXR capability probe.")
     enabled = isLinuxHost
     inputs.file(linuxOpenXrProbeSource)
     inputs.property("javaHome", linuxPlayerBridgeJavaHome)
     outputs.file(linuxOpenXrProbeOutput)
     val src = linuxOpenXrProbeSource.asFile.absolutePath
     val out = linuxOpenXrProbeOutput.get().asFile.absolutePath
+    val outParent = linuxOpenXrProbeOutput.get().asFile.parentFile
     val jni = "$linuxPlayerBridgeJavaHome/include"
-    doFirst { linuxOpenXrProbeOutput.get().asFile.parentFile.mkdirs() }
+    doFirst { outParent.mkdirs() }
     commandLine(
         "bash", "-c",
         "c++ -std=c++17 -shared -fPIC -O2 -I'$jni' -I'$jni/linux' '$src' -o '$out' " +
