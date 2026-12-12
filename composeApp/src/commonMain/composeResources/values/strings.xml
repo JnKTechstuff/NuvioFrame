@@ -2743,6 +2743,7 @@
     <string name="player_android_libmpv_output_gpu_desc">Compatibility renderer for devices that have issues with GPU next.</string>
     <string name="vr_playback_enable">Enable VR playback</string>
     <string name="vr_playback_exit">Exit VR playback</string>
+    <string name="vr_playback_unavailable">VR could not start. Check the SteamVR runtime and playback log.</string>
     <string name="vr_cinema_position">VR position</string>
     <string name="vr_cinema_position_title">VR cinema position</string>
     <string name="vr_cinema_distance">Distance</string>

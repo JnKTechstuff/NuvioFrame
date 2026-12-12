@@ -751,7 +751,7 @@ val buildLinuxOpenXrProbe = tasks.register<Exec>("buildLinuxOpenXrProbe") {
     commandLine(
         "bash", "-c",
         "c++ -std=c++17 -shared -fPIC -O2 -I'$jni' -I'$jni/linux' '$src' -o '$out' " +
-        "$(pkg-config --cflags --libs openxr gl x11) -lvulkan",
+        "$(pkg-config --cflags --libs openxr gl x11) -lvulkan -ldl",
     )
 }
 

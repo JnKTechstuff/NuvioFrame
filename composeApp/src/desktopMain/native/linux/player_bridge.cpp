@@ -73,6 +73,8 @@ struct Player {
     mpv_handle *mpv = nullptr;
 #if defined(__aarch64__)
     std::unique_ptr<nuvio::OpenXrMpvRenderer> vrRenderer;
+    std::mutex vrMutex;
+    Window vrHostWindow = 0;
 #endif
     std::thread eventThread;
     std::atomic<bool> running{false};
@@ -2601,6 +2603,49 @@ JNIEXPORT jboolean JNICALL NP(initGtkEarly)(JNIEnv *, jobject) {
     return JNI_TRUE;
 }
 
+#if defined(__aarch64__)
+static XrResult probeVrRuntime() {
+    uint32_t extensionCount = 0;
+    XrResult result = xrEnumerateInstanceExtensionProperties(
+        nullptr, 0, &extensionCount, nullptr);
+    if (XR_FAILED(result)) return result;
+    std::vector<XrExtensionProperties> extensions(extensionCount);
+    for (auto &extension : extensions) extension.type = XR_TYPE_EXTENSION_PROPERTIES;
+    result = xrEnumerateInstanceExtensionProperties(
+        nullptr, extensionCount, &extensionCount, extensions.data());
+    if (XR_FAILED(result)) return result;
+    const bool hasOpenGl = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
+        return std::strcmp(extension.extensionName, "XR_KHR_opengl_enable") == 0;
+    });
+    if (!hasOpenGl) return XR_ERROR_EXTENSION_NOT_PRESENT;
+
+    XrInstanceCreateInfo instanceInfo{XR_TYPE_INSTANCE_CREATE_INFO};
+    std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
+    instanceInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+    const char *enabled[] = {"XR_KHR_opengl_enable"};
+    instanceInfo.enabledExtensionCount = 1;
+    instanceInfo.enabledExtensionNames = enabled;
+    XrInstance instance = XR_NULL_HANDLE;
+    result = xrCreateInstance(&instanceInfo, &instance);
+    if (XR_FAILED(result)) return result;
+    XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO};
+    systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    XrSystemId system = XR_NULL_SYSTEM_ID;
+    result = xrGetSystem(instance, &systemInfo, &system);
+    xrDestroyInstance(instance);
+    return result;
+}
+
+static bool waitForVideoOutput(mpv_handle *mpv, const char *expected) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    do {
+        if (mpvGetStr(mpv, "current-vo") == expected) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+}
+#endif
+
 JNIEXPORT jlong JNICALL NP(create)(
     JNIEnv *env, jobject /*thiz*/, jlong hostViewPtr, jstring sourceUrl,
     jobjectArray headerLines, jstring lavfOptions, jboolean playWhenReady, jlong initialPositionMs,
@@ -2626,6 +2671,9 @@ JNIEXPORT jlong JNICALL NP(create)(
 
     rememberAppXErrorHandler();
     auto *player = new Player();
+#if defined(__aarch64__)
+    player->vrHostWindow = static_cast<Window>(hostViewPtr);
+#endif
     player->mpv = mpv_create();
     if (!player->mpv) {
         NUVIO_ERR("mpv_create() returned NULL");
@@ -2750,70 +2798,17 @@ JNIEXPORT jlong JNICALL NP(create)(
     const char *nativeHwdec = "v4l2m2m-copy,auto-safe";
     const char *preferredGpuCtx = "x11vk";
     const char *fallbackGpuCtx = "x11egl";
-    uint32_t xrExtensionCount = 0;
-    XrResult xrProbe = xrEnumerateInstanceExtensionProperties(
-        nullptr, 0, &xrExtensionCount, nullptr);
-    bool vrRuntimeAvailable = false;
-    if (!ctxPinned && XR_SUCCEEDED(xrProbe)) {
-        std::vector<XrExtensionProperties> xrExtensions(xrExtensionCount);
-        for (auto &extension : xrExtensions) extension.type = XR_TYPE_EXTENSION_PROPERTIES;
-        xrProbe = xrEnumerateInstanceExtensionProperties(
-            nullptr, xrExtensionCount, &xrExtensionCount, xrExtensions.data());
-        const bool hasOpenGl = XR_SUCCEEDED(xrProbe) && std::any_of(
-            xrExtensions.begin(), xrExtensions.end(), [](const auto &extension) {
-                return std::strcmp(extension.extensionName, "XR_KHR_opengl_enable") == 0;
-            });
-        if (XR_SUCCEEDED(xrProbe) && !hasOpenGl) xrProbe = XR_ERROR_EXTENSION_NOT_PRESENT;
-        if (hasOpenGl) {
-            XrInstanceCreateInfo instanceInfo{XR_TYPE_INSTANCE_CREATE_INFO};
-            std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
-            instanceInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
-            const char *enabled[] = {"XR_KHR_opengl_enable"};
-            instanceInfo.enabledExtensionCount = 1;
-            instanceInfo.enabledExtensionNames = enabled;
-            XrInstance instance = XR_NULL_HANDLE;
-            xrProbe = xrCreateInstance(&instanceInfo, &instance);
-            if (XR_SUCCEEDED(xrProbe)) {
-                XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO};
-                systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
-                XrSystemId system = XR_NULL_SYSTEM_ID;
-                xrProbe = xrGetSystem(instance, &systemInfo, &system);
-                vrRuntimeAvailable = XR_SUCCEEDED(xrProbe);
-                xrDestroyInstance(instance);
-            }
-        }
-    }
-    if (!vrRuntimeAvailable && !ctxPinned) {
-        appendHardwareDiagnosticLine("info", "nuvio-vr",
-            "OpenXR session unavailable (result=" + std::to_string(static_cast<int>(xrProbe)) +
-            "); using baseline X11 Vulkan playback");
-    }
 #else
     const char *nativeHwdec = "auto";
     const char *preferredGpuCtx = "x11egl";
     const char *fallbackGpuCtx = "x11vk";
 #endif
-    struct Attempt { const char *ctx; const char *hwdec; const char *videoOutput; bool renderApi; };
-    Attempt attempts[3] = {
-#if defined(__aarch64__)
-        {ctxPinned ? gpuCtxEnv : (vrRuntimeAvailable ? "" : preferredGpuCtx),
-         (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec,
-         vrRuntimeAvailable ? "libmpv" : "gpu", vrRuntimeAvailable},
-        {vrRuntimeAvailable ? preferredGpuCtx : fallbackGpuCtx,
-         (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
-        {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
-#else
-        {ctxPinned ? gpuCtxEnv : preferredGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
-        {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
-        {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu", false},
-#endif
+    struct Attempt { const char *ctx; const char *hwdec; const char *videoOutput; };
+    Attempt attempts[2] = {
+        {ctxPinned ? gpuCtxEnv : preferredGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu"},
+        {fallbackGpuCtx, (hwdecEnv && *hwdecEnv) ? hwdecEnv : nativeHwdec, "gpu"},
     };
-    int nAttempts =
-#if defined(__aarch64__)
-        (ctxPinned ? 1 : (vrRuntimeAvailable ? 3 : 2));
-#else
-        (ctxPinned ? 1 : 2);
-#endif
+    int nAttempts = ctxPinned ? 1 : 2;
     int initResult = MPV_ERROR_GENERIC;
     for (int a = 0; a < nAttempts; ++a) {
         if (!player->mpv) player->mpv = mpv_create();
@@ -2828,25 +2823,6 @@ JNIEXPORT jlong JNICALL NP(create)(
         configure(player->mpv, attempts[a].ctx, attempts[a].hwdec, attempts[a].videoOutput);
         initResult = mpv_initialize(player->mpv);
         if (initResult >= 0) {
-#if defined(__aarch64__)
-            if (attempts[a].renderApi) {
-                std::string rendererError;
-                player->vrRenderer = nuvio::OpenXrMpvRenderer::create(
-                    player->mpv, static_cast<Window>(hostViewPtr),
-                    [](const std::string &message) {
-                        appendHardwareDiagnosticLine("info", "nuvio-vr", message);
-                    },
-                    &rendererError);
-                if (!player->vrRenderer) {
-                    appendHardwareDiagnosticLine("warn", "nuvio-vr",
-                        "OpenGL render API startup failed; retrying embedded GPU output: " + rendererError);
-                    mpv_terminate_destroy(player->mpv);
-                    player->mpv = nullptr;
-                    initResult = MPV_ERROR_GENERIC;
-                    continue;
-                }
-            }
-#endif
             appendHardwareDiagnosticLine("info", "nuvio",
                 std::string("mpv initialized: vo=") + attempts[a].videoOutput + " gpu-context=" + attempts[a].ctx +
                 " hwdec=" + attempts[a].hwdec);
@@ -2952,7 +2928,10 @@ JNIEXPORT void JNICALL NP(dispose)(JNIEnv *env, jobject, jlong handle) {
     if (player->mpv) mpv_wakeup(player->mpv);
     if (player->eventThread.joinable()) player->eventThread.join();
 #if defined(__aarch64__)
-    if (player->vrRenderer) player->vrRenderer->stop();
+    {
+        std::lock_guard<std::mutex> lock(player->vrMutex);
+        if (player->vrRenderer) player->vrRenderer->stop();
+    }
 #endif
     if (player->eventSink) env->DeleteGlobalRef(player->eventSink);
     if (player->mpv) mpv_terminate_destroy(player->mpv);
@@ -3085,7 +3064,7 @@ JNIEXPORT void JNICALL NP(setResizeMode)(JNIEnv *, jobject, jlong handle, jint m
 JNIEXPORT jboolean JNICALL NP(supportsVrPlayback)(JNIEnv *, jobject, jlong handle) {
 #if defined(__aarch64__)
     Player *p = asPlayer(handle);
-    return p && p->vrRenderer && p->vrRenderer->isRunning() ? JNI_TRUE : JNI_FALSE;
+    return p && p->vrHostWindow != 0 ? JNI_TRUE : JNI_FALSE;
 #else
     (void)handle;
     return JNI_FALSE;
@@ -3098,10 +3077,11 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
                                               jint videoWidth, jint videoHeight) {
 #if defined(__aarch64__)
     Player *p = asPlayer(handle);
-    if (!p || !p->vrRenderer) return JNI_FALSE;
+    if (!p) return JNI_FALSE;
     if (mode < 0 || mode > 2 || projection < 0 || projection > 3 || stereo < 0 || stereo > 4 ||
         !std::isfinite(distance) || !std::isfinite(width) || !std::isfinite(height) ||
         !std::isfinite(yaw) || videoWidth <= 0 || videoHeight <= 0) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(p->vrMutex);
     nuvio::VrPlaybackConfig config;
     config.mode = static_cast<nuvio::VrDisplayMode>(mode);
     config.projection = static_cast<nuvio::VrProjectionType>(projection);
@@ -3113,10 +3093,82 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
     config.videoWidth = videoWidth;
     config.videoHeight = videoHeight;
     std::string error;
+    if (mode == 0) {
+        if (!p->vrRenderer) return JNI_TRUE;
+        if (!p->vrRenderer->setConfig(config, &error)) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr", "event=EXIT_FAILED reason=" + error);
+            return JNI_FALSE;
+        }
+        const int voResult = mpv_set_property_string(p->mpv, "options/vo", "gpu");
+        if (voResult < 0 || !waitForVideoOutput(p->mpv, "gpu")) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr",
+                "event=EXIT_FALLBACK reason=restore-gpu-vo result=" + std::to_string(voResult) +
+                " current-vo=" + diagnosticProperty(p->mpv, "current-vo"));
+            return JNI_TRUE;
+        }
+        p->vrRenderer->stop();
+        p->vrRenderer.reset();
+        appendHardwareDiagnosticLine("info", "nuvio-vr", "event=EXIT_COMPLETE vo=gpu");
+        return JNI_TRUE;
+    }
+
+    if (!p->vrRenderer) {
+        appendHardwareDiagnosticLine("info", "nuvio-vr",
+            "event=ACTIVATE_REQUESTED mode=" + std::to_string(mode));
+        const char *runtimeManifest = std::getenv("XR_RUNTIME_JSON");
+        std::error_code pathError;
+        const bool manifestVisible = runtimeManifest && *runtimeManifest &&
+            std::filesystem::is_regular_file(runtimeManifest, pathError);
+        const bool clientVisible = std::filesystem::is_regular_file(
+            "/opt/steamvr/bin/linuxarm64/vrclient.so", pathError);
+        appendHardwareDiagnosticLine("info", "nuvio-vr",
+            "event=RUNTIME_CHECK manifest-configured=" + std::string(runtimeManifest && *runtimeManifest ? "yes" : "no") +
+            " manifest-visible=" + (manifestVisible ? "yes" : "no") +
+            " steamvr-client-visible=" + (clientVisible ? "yes" : "no"));
+        const XrResult runtimeResult = probeVrRuntime();
+        if (XR_FAILED(runtimeResult)) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr",
+                "event=ACTIVATE_FAILED stage=runtime result=" + std::to_string(static_cast<int>(runtimeResult)));
+            return JNI_FALSE;
+        }
+        auto renderer = nuvio::OpenXrMpvRenderer::create(
+            p->mpv, p->vrHostWindow,
+            [](const std::string &message) {
+                appendHardwareDiagnosticLine("info", "nuvio-vr", message);
+            }, &error);
+        if (!renderer) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr", "event=ACTIVATE_FAILED stage=renderer reason=" + error);
+            return JNI_FALSE;
+        }
+        const int voResult = mpv_set_property_string(p->mpv, "options/vo", "libmpv");
+        if (voResult < 0 || !waitForVideoOutput(p->mpv, "libmpv")) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr",
+                "event=ACTIVATE_FAILED stage=video-output result=" + std::to_string(voResult) +
+                " current-vo=" + diagnosticProperty(p->mpv, "current-vo"));
+            const int restoreResult = mpv_set_property_string(p->mpv, "options/vo", "gpu");
+            if (restoreResult >= 0 && waitForVideoOutput(p->mpv, "gpu")) renderer->stop();
+            else p->vrRenderer = std::move(renderer);
+            return JNI_FALSE;
+        }
+        if (!renderer->setConfig(config, &error)) {
+            const int restoreResult = mpv_set_property_string(p->mpv, "options/vo", "gpu");
+            if (restoreResult >= 0 && waitForVideoOutput(p->mpv, "gpu")) renderer->stop();
+            else p->vrRenderer = std::move(renderer);
+            appendHardwareDiagnosticLine("error", "nuvio-vr",
+                "event=ACTIVATE_FAILED stage=openxr reason=" + error +
+                " restore-gpu-result=" + std::to_string(restoreResult));
+            return JNI_FALSE;
+        }
+        p->vrRenderer = std::move(renderer);
+        appendHardwareDiagnosticLine("info", "nuvio-vr",
+            "event=ACTIVATE_COMPLETE mode=" + std::to_string(mode));
+        return JNI_TRUE;
+    }
     if (!p->vrRenderer->setConfig(config, &error)) {
-        appendHardwareDiagnosticLine("error", "nuvio-vr", "VR mode change rejected: " + error);
+        appendHardwareDiagnosticLine("error", "nuvio-vr", "event=MODE_CHANGE_FAILED reason=" + error);
         return JNI_FALSE;
     }
+    appendHardwareDiagnosticLine("info", "nuvio-vr", "event=MODE_CHANGE_COMPLETE mode=" + std::to_string(mode));
     return JNI_TRUE;
 #else
     (void)handle; (void)mode; (void)projection; (void)stereo;

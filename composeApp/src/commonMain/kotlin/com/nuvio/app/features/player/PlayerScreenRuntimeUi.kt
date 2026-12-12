@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioStatusModal
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.LocalFold
 import com.nuvio.app.features.p2p.P2pStreamingState
 import com.nuvio.app.features.party.PartyRepository
@@ -64,6 +65,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 
 private val playerControlsLog = Logger.withTag("PlayerControls")
@@ -1131,7 +1133,11 @@ internal fun PlayerScreenRuntime.cycleVrPlaybackMode(): Boolean {
         nextMode, streamMediaInfo.vrLayout, vrCinemaPlacement,
         streamMediaInfo.videoWidth, streamMediaInfo.videoHeight,
     ) == true
-    if (changed) vrPlaybackMode = nextMode
+    if (changed) {
+        vrPlaybackMode = nextMode
+    } else {
+        scope.launch { NuvioToastController.show(getString(Res.string.vr_playback_unavailable)) }
+    }
     return changed
 }
 

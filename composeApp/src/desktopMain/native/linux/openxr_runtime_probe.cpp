@@ -2,6 +2,7 @@
 #define XR_USE_GRAPHICS_API_VULKAN
 #define XR_USE_PLATFORM_XLIB
 #include <X11/Xlib.h>
+#include <dlfcn.h>
 #include <GL/gl.h>
 #include <GL/glx.h>
 #include <jni.h>
@@ -21,6 +22,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 namespace {
 
@@ -57,6 +59,29 @@ std::string failure(XrInstance instance, const char *operation, XrResult result)
     appendDiagnostic("status=unavailable scope=runtime-system reason=" + description);
     if (instance != XR_NULL_HANDLE) xrDestroyInstance(instance);
     return "unavailable:" + description;
+}
+
+void diagnoseRuntimeDiscovery() {
+    const char *configuredManifest = std::getenv("XR_RUNTIME_JSON");
+    const bool manifestConfigured = configuredManifest && *configuredManifest;
+    const bool manifestReadable = manifestConfigured && access(configuredManifest, R_OK) == 0;
+    const char *steamVrClient = "/opt/steamvr/bin/linuxarm64/vrclient.so";
+    const bool clientReadable = access(steamVrClient, R_OK) == 0;
+    appendDiagnostic("event=RUNTIME_DISCOVERY manifest-configured=" +
+        std::string(manifestConfigured ? "yes" : "no") +
+        " manifest-readable=" + (manifestReadable ? "yes" : "no") +
+        " steamvr-client-readable=" + (clientReadable ? "yes" : "no"));
+    if (manifestReadable && clientReadable) {
+        void *client = dlopen(steamVrClient, RTLD_LAZY | RTLD_LOCAL);
+        if (client) {
+            dlclose(client);
+            appendDiagnostic("event=RUNTIME_LIBRARY_LOAD result=success");
+        } else {
+            const char *reason = dlerror();
+            appendDiagnostic("event=RUNTIME_LIBRARY_LOAD result=failed reason=" +
+                std::string(reason ? reason : "unknown"));
+        }
+    }
 }
 
 const char *blendModeName(XrEnvironmentBlendMode mode) {
@@ -322,7 +347,10 @@ std::string openGlSessionProbe(XrInstance instance, XrSystemId systemId) {
 std::string runtimeStatus() {
     uint32_t extensionCount = 0;
     XrResult result = xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionCount, nullptr);
-    if (XR_FAILED(result)) return failure(XR_NULL_HANDLE, "enumerate-extensions", result);
+    if (XR_FAILED(result)) {
+        diagnoseRuntimeDiscovery();
+        return failure(XR_NULL_HANDLE, "enumerate-extensions", result);
+    }
 
     std::vector<XrExtensionProperties> extensions(extensionCount);
     for (auto &extension : extensions) extension.type = XR_TYPE_EXTENSION_PROPERTIES;

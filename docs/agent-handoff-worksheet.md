@@ -11,7 +11,7 @@ This file preserves major project facts if the chat is lost. Update it only for 
 
 ## Key implementation points
 
-- `player_bridge.cpp` configures libmpv, hardware decoding, controls, and diagnostics. The clean flat path uses X11 Vulkan `vo=gpu` on ARM64, with X11 EGL fallback.
+- `player_bridge.cpp` configures libmpv, hardware decoding, controls, and diagnostics. Flat playback uses X11 Vulkan `vo=gpu` on ARM64, with X11 EGL fallback. VR activation is requested from the player control and switches to the OpenGL render path only when needed.
 - `openxr_mpv_renderer.cpp` provides the optional OpenGL render path, virtual cinema, and immersive projection. Rendering to the OpenGL default framebuffer needs mpv's Y flip; offscreen FBOs use normal orientation.
 - `scripts/linux/nuvio-flatpak.yml` packages patched FFmpeg, libmpv, the OpenXR loader, and Steam Frame permissions. Preserve the clean branch's FFmpeg patch and HTTPS options.
 - `docs/native-vr-playback-plan.md` describes VR feature scope and device validation. Playback and render diagnostics are written to `steamframe-hwdec.log`.
