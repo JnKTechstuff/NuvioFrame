@@ -2624,6 +2624,7 @@ static void logVrRuntimeEnvironment(const char *stage) {
     const char *ldLibraryPath = std::getenv("LD_LIBRARY_PATH");
     const char *display = std::getenv("DISPLAY");
     const char *waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    const bool sharedMemoryAccessible = access("/dev/shm", R_OK | W_OK) == 0;
     const bool manifestVisible = manifest && *manifest && access(manifest, R_OK) == 0;
     const bool libraryVisible = access(libraryPath, R_OK) == 0;
     appendHardwareDiagnosticLine("info", "nuvio-vr",
@@ -2631,6 +2632,7 @@ static void logVrRuntimeEnvironment(const char *stage) {
         " manifest=" + (manifest && *manifest ? std::string(manifest) : "unset") +
         " manifest-readable=" + (manifestVisible ? "yes" : "no") +
         " steamvr-client-readable=" + (libraryVisible ? "yes" : "no") +
+        " shared-memory-access=" + (sharedMemoryAccessible ? "yes" : "no") +
         " ld-library-path=" + (ldLibraryPath && *ldLibraryPath ? std::string(ldLibraryPath) : "unset") +
         " display=" + (display && *display ? std::string(display) : "unset") +
         " wayland-display=" + (waylandDisplay && *waylandDisplay ? std::string(waylandDisplay) : "unset"));
