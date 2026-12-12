@@ -408,7 +408,9 @@ private:
     }
 
     bool ensureOpenXr(const VrPlaybackConfig &config, std::string *error) {
-        if (xrSession_ != XR_NULL_HANDLE) return true;
+        if (xrSession_ != XR_NULL_HANDLE) {
+            return config.mode != VrDisplayMode::Immersive || ensureImmersiveResources(config, error);
+        }
         uint32_t extensionCount = 0;
         XrResult result = xrEnumerateInstanceExtensionProperties(
             nullptr, 0, &extensionCount, nullptr);
