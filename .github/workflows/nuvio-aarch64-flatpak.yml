@@ -1,4 +1,5 @@
-name: Steam Frame ARM64 Flatpak — clean playback baseline
+name: NuvioFrame Steam Frame VR Flatpak
+run-name: NuvioFrame - ${{ inputs.version || '0.01' }} - VR Testing - Build ${{ github.run_number }}
 
 concurrency:
   group: nuvio-arm64-active
@@ -8,17 +9,17 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version label for the test bundle
+        description: VR testing version label
         required: false
-        default: 0.1.42-aarch64
+        default: '0.01'
         type: string
       publish_release:
-        description: Create or update a GitHub release and attach the Flatpak
+        description: Attach the Flatpak directly to a GitHub prerelease
         required: false
-        default: false
+        default: true
         type: boolean
       release_tag:
-        description: Optional release tag, for example v0.1.52-steamframe
+        description: Optional custom prerelease tag
         required: false
         default: ""
         type: string
@@ -33,10 +34,10 @@ permissions:
 
 jobs:
   build:
-    name: Steam Frame ARM64 Flatpak build
+    name: Build ARM64 Flatpak
     runs-on: ubuntu-24.04-arm
     env:
-      RELEASE_VERSION: ${{ inputs.version || '0.1.42-aarch64-pr' }}
+      RELEASE_VERSION: ${{ inputs.version || '0.01' }}
       NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
       TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
       TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
@@ -168,7 +169,7 @@ jobs:
         run: |
           set -euo pipefail
           app_root="${GITHUB_WORKSPACE}/scripts/linux/nuvio-app-root"
-          bundle="Nuvio-SteamFrame-Linux-aarch64-${RELEASE_VERSION}.flatpak"
+          bundle="NuvioFrame-${RELEASE_VERSION}-VR-Testing-build-${GITHUB_RUN_NUMBER}-aarch64.flatpak"
           mkdir -p "${app_root}"
           cp -a composeApp/build/compose/binaries/main-release/app/Nuvio/. "${app_root}/"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -184,25 +185,26 @@ jobs:
       - name: Upload Steam Frame ARM64 Flatpak
         uses: actions/upload-artifact@v4
         with:
-          name: Nuvio-SteamFrame-Flatpak-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}
-          path: Nuvio-SteamFrame-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.flatpak
+          name: NuvioFrame-${{ inputs.version || '0.01' }}-VR-Testing-build-${{ github.run_number }}-aarch64
+          path: NuvioFrame-${{ inputs.version || '0.01' }}-VR-Testing-build-${{ github.run_number }}-aarch64.flatpak
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish Flatpak release asset
+      - name: Publish direct Flatpak prerelease asset
         if: ${{ inputs.publish_release }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag || format('v{0}', inputs.version || '0.1.42-aarch64-pr') }}
-          name: ${{ inputs.release_name || format('NuvioFrame {0} — Steam Frame', inputs.version || '0.1.42-aarch64-pr') }}
+          tag_name: ${{ inputs.release_tag || format('vr-testing-{0}-build-{1}', inputs.version || '0.01', github.run_number) }}
+          name: ${{ inputs.release_name || format('NuvioFrame - {0} - VR Testing - Build {1}', inputs.version || '0.01', github.run_number) }}
           target_commitish: ${{ github.sha }}
+          prerelease: true
           body: |
-            Steam Frame ARM64 Flatpak release.
+            Native Steam Frame ARM64 VR testing build.
             
             Install by copying the attached `.flatpak` file to Steam Frame, opening it with Discover, and choosing Install from local source.
             
             This release uses native Linux ARM64 packaging, Vulkan X11 rendering preference, and V4L2 M2M hardware decoding where supported.
-          files: Nuvio-SteamFrame-Linux-aarch64-${{ inputs.version || '0.1.42-aarch64-pr' }}.flatpak
+          files: NuvioFrame-${{ inputs.version || '0.01' }}-VR-Testing-build-${{ github.run_number }}-aarch64.flatpak
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
