@@ -49,6 +49,7 @@
 #include <thread>
 #include <sys/resource.h>
 #include <sys/utsname.h>
+#include <unistd.h>
 #include <vector>
 
 // Diagnostic logging is opt-in via NUVIO_BRIDGE_DEBUG=1 so a normal run is quiet;
@@ -2604,20 +2605,67 @@ JNIEXPORT jboolean JNICALL NP(initGtkEarly)(JNIEnv *, jobject) {
 }
 
 #if defined(__aarch64__)
+static const char *openXrResultName(XrResult result) {
+    switch (result) {
+        case XR_ERROR_INITIALIZATION_FAILED: return "XR_ERROR_INITIALIZATION_FAILED";
+        case XR_ERROR_EXTENSION_NOT_PRESENT: return "XR_ERROR_EXTENSION_NOT_PRESENT";
+        case XR_ERROR_RUNTIME_UNAVAILABLE: return "XR_ERROR_RUNTIME_UNAVAILABLE";
+        case XR_ERROR_API_VERSION_UNSUPPORTED: return "XR_ERROR_API_VERSION_UNSUPPORTED";
+        default: return "unknown";
+    }
+}
+
+static void logVrRuntimeEnvironment(const char *stage) {
+    const char *manifest = std::getenv("XR_RUNTIME_JSON");
+    const char *libraryPath = "/opt/steamvr/bin/linuxarm64/vrclient.so";
+    const char *ldLibraryPath = std::getenv("LD_LIBRARY_PATH");
+    const char *display = std::getenv("DISPLAY");
+    const char *waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    const bool manifestVisible = manifest && *manifest && access(manifest, R_OK) == 0;
+    const bool libraryVisible = access(libraryPath, R_OK) == 0;
+    appendHardwareDiagnosticLine("info", "nuvio-vr",
+        "event=RUNTIME_ENV stage=" + std::string(stage) +
+        " manifest=" + (manifest && *manifest ? std::string(manifest) : "unset") +
+        " manifest-readable=" + (manifestVisible ? "yes" : "no") +
+        " steamvr-client-readable=" + (libraryVisible ? "yes" : "no") +
+        " ld-library-path=" + (ldLibraryPath && *ldLibraryPath ? std::string(ldLibraryPath) : "unset") +
+        " display=" + (display && *display ? std::string(display) : "unset") +
+        " wayland-display=" + (waylandDisplay && *waylandDisplay ? std::string(waylandDisplay) : "unset"));
+    if (libraryVisible) {
+        dlerror();
+        void *client = dlopen(libraryPath, RTLD_LAZY | RTLD_LOCAL);
+        const char *loadError = dlerror();
+        appendHardwareDiagnosticLine(client ? "info" : "error", "nuvio-vr",
+            "event=RUNTIME_LIBRARY_LOAD stage=" + std::string(stage) +
+            " result=" + (client ? "success" : "failed") +
+            (loadError ? " reason=" + std::string(loadError) : ""));
+        if (client) dlclose(client);
+    }
+}
+
 static XrResult probeVrRuntime() {
     uint32_t extensionCount = 0;
     XrResult result = xrEnumerateInstanceExtensionProperties(
         nullptr, 0, &extensionCount, nullptr);
-    if (XR_FAILED(result)) return result;
+    if (XR_FAILED(result)) {
+        logVrRuntimeEnvironment("enumerate-extensions");
+        return result;
+    }
     std::vector<XrExtensionProperties> extensions(extensionCount);
     for (auto &extension : extensions) extension.type = XR_TYPE_EXTENSION_PROPERTIES;
     result = xrEnumerateInstanceExtensionProperties(
         nullptr, extensionCount, &extensionCount, extensions.data());
-    if (XR_FAILED(result)) return result;
+    if (XR_FAILED(result)) {
+        logVrRuntimeEnvironment("read-extensions");
+        return result;
+    }
     const bool hasOpenGl = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
         return std::strcmp(extension.extensionName, "XR_KHR_opengl_enable") == 0;
     });
-    if (!hasOpenGl) return XR_ERROR_EXTENSION_NOT_PRESENT;
+    if (!hasOpenGl) {
+        logVrRuntimeEnvironment("missing-opengl-extension");
+        return XR_ERROR_EXTENSION_NOT_PRESENT;
+    }
 
     XrInstanceCreateInfo instanceInfo{XR_TYPE_INSTANCE_CREATE_INFO};
     std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
@@ -2627,12 +2675,25 @@ static XrResult probeVrRuntime() {
     instanceInfo.enabledExtensionNames = enabled;
     XrInstance instance = XR_NULL_HANDLE;
     result = xrCreateInstance(&instanceInfo, &instance);
-    if (XR_FAILED(result)) return result;
+    if (XR_FAILED(result)) {
+        logVrRuntimeEnvironment("create-instance");
+        appendHardwareDiagnosticLine("error", "nuvio-vr",
+            "event=RUNTIME_CREATE_INSTANCE_FAILED result=" +
+            std::to_string(static_cast<int>(result)) +
+            " name=" + openXrResultName(result));
+        return result;
+    }
     XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO};
     systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     XrSystemId system = XR_NULL_SYSTEM_ID;
     result = xrGetSystem(instance, &systemInfo, &system);
     xrDestroyInstance(instance);
+    if (XR_FAILED(result)) {
+        appendHardwareDiagnosticLine("error", "nuvio-vr",
+            "event=RUNTIME_GET_SYSTEM_FAILED result=" +
+            std::to_string(static_cast<int>(result)) +
+            " name=" + openXrResultName(result));
+    }
     return result;
 }
 
@@ -3128,7 +3189,9 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
         const XrResult runtimeResult = probeVrRuntime();
         if (XR_FAILED(runtimeResult)) {
             appendHardwareDiagnosticLine("error", "nuvio-vr",
-                "event=ACTIVATE_FAILED stage=runtime result=" + std::to_string(static_cast<int>(runtimeResult)));
+                "event=ACTIVATE_FAILED stage=runtime result=" +
+                std::to_string(static_cast<int>(runtimeResult)) +
+                " name=" + openXrResultName(runtimeResult));
             return JNI_FALSE;
         }
         auto renderer = nuvio::OpenXrMpvRenderer::create(

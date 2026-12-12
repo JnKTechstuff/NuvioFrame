@@ -384,7 +384,10 @@ std::string runtimeStatus() {
     createInfo.enabledExtensionNames = enabledExtensions.data();
 
     result = xrCreateInstance(&createInfo, &instance);
-    if (XR_FAILED(result)) return failure(XR_NULL_HANDLE, "create-instance", result);
+    if (XR_FAILED(result)) {
+        diagnoseRuntimeDiscovery();
+        return failure(XR_NULL_HANDLE, "create-instance", result);
+    }
 
     XrInstanceProperties instanceProperties{XR_TYPE_INSTANCE_PROPERTIES};
     result = xrGetInstanceProperties(instance, &instanceProperties);
