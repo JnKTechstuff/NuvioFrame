@@ -187,6 +187,7 @@ public:
     }
 
     bool setConfig(const VrPlaybackConfig &config, std::string *error) {
+        uint64_t requestedRevision;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (stopping_) {
@@ -194,9 +195,20 @@ public:
                 return false;
             }
             config_ = config;
-            ++configRevision_;
+            requestedRevision = ++configRevision_;
         }
         cv_.notify_all();
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!cv_.wait_for(lock, std::chrono::seconds(10), [this, requestedRevision] {
+                return stopping_ || appliedRevision_ >= requestedRevision;
+            })) {
+            if (error) *error = "OpenXR mode transition timed out";
+            return false;
+        }
+        if (stopping_ || config_.mode != config.mode) {
+            if (error) *error = transitionError_.empty() ? "OpenXR mode transition failed" : transitionError_;
+            return false;
+        }
         return true;
     }
 
@@ -285,6 +297,7 @@ private:
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
+                    transitionError_ = transitionError;
                     appliedRevision_ = revision;
                 }
                 lastAppliedMode_ = config.mode;
@@ -665,7 +678,9 @@ private:
                 -std::cos(config.yawRadians) * config.distanceMeters};
             quadLayer.pose.orientation = {0.0f, std::sin(config.yawRadians * 0.5f),
                                           0.0f, std::cos(config.yawRadians * 0.5f)};
-            quadLayer.size = {config.widthMeters, config.widthMeters * 9.0f / 16.0f};
+            const float videoAspect = static_cast<float>(config.videoWidth) /
+                                      static_cast<float>(config.videoHeight);
+            quadLayer.size = {config.widthMeters, config.widthMeters / videoAspect};
             layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&quadLayer));
         } else {
             XrViewState viewState{XR_TYPE_VIEW_STATE};
@@ -960,6 +975,7 @@ private:
     uint64_t configRevision_ = 0;
     uint64_t appliedRevision_ = 0;
     std::string initializeError_;
+    std::string transitionError_;
     bool initialized_ = false;
     bool stopping_ = false;
     std::atomic<bool> frameDirty_{true};
