@@ -377,7 +377,8 @@ std::string runtimeStatus() {
     createInfo.applicationInfo.applicationVersion = 1;
     std::strncpy(createInfo.applicationInfo.engineName, "Nuvio Native Linux", XR_MAX_ENGINE_NAME_SIZE - 1);
     createInfo.applicationInfo.engineVersion = 1;
-    createInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+    // Steam Frame's SteamVR runtime currently negotiates OpenXR 1.0.
+    createInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
 
     std::vector<const char *> enabledExtensions;
     if (hasVulkanEnable2) enabledExtensions.push_back(XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME);

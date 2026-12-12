@@ -477,7 +477,8 @@ private:
         instanceInfo.applicationInfo.applicationVersion = 1;
         std::strncpy(instanceInfo.applicationInfo.engineName, "Nuvio native Linux", XR_MAX_ENGINE_NAME_SIZE - 1);
         instanceInfo.applicationInfo.engineVersion = 1;
-        instanceInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+        // Steam Frame's SteamVR runtime currently negotiates OpenXR 1.0.
+        instanceInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
         instanceInfo.enabledExtensionCount = 1;
         instanceInfo.enabledExtensionNames = enabled;
         result = xrCreateInstance(&instanceInfo, &xrInstance_);

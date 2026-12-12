@@ -2673,7 +2673,8 @@ static XrResult probeVrRuntime() {
 
     XrInstanceCreateInfo instanceInfo{XR_TYPE_INSTANCE_CREATE_INFO};
     std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
-    instanceInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+    // SteamVR on Steam Frame currently accepts OpenXR 1.0 applications.
+    instanceInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
     const char *enabled[] = {"XR_KHR_opengl_enable"};
     instanceInfo.enabledExtensionCount = 1;
     instanceInfo.enabledExtensionNames = enabled;
