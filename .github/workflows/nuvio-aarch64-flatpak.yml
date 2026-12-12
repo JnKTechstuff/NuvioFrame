@@ -77,6 +77,16 @@ jobs:
           ccache --set-config=max_size=2G
           ccache --show-config
 
+      - name: Restore Flatpak dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/flatpak-builder
+            ${{ runner.temp }}/nuvio-flatpak-build
+          key: flatpak-builder-aarch64-v1-${{ hashFiles('scripts/linux/nuvio-flatpak.yml') }}
+          restore-keys: |
+            flatpak-builder-aarch64-v1-
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -119,6 +129,15 @@ jobs:
           NUVIO_DESKTOP_VERSION_CODE=1
           sdk.dir=${RUNNER_TEMP}/android-sdk
           EOF
+
+      - name: Restore native engine build cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/nuvio-engine-build
+          key: nuvio-engine-aarch64-v1-${{ hashFiles('scripts/linux/install-desktop-build-dependencies.sh') }}
+          restore-keys: |
+            nuvio-engine-aarch64-v1-
+
       - name: Build the ARM64 Nuvio engine
         shell: bash
         run: |
@@ -174,7 +193,7 @@ jobs:
           cp -a composeApp/build/compose/binaries/main-release/app/Nuvio/. "${app_root}/"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive --assumeyes flathub org.gnome.Platform//50 org.gnome.Sdk//50
-          flatpak-builder --user --arch=aarch64 --force-clean --ccache --install-deps-from=flathub \
+          flatpak-builder --user --arch=aarch64 --ccache --install-deps-from=flathub \
             --repo="${RUNNER_TEMP}/nuvio-flatpak-repo" \
             "${RUNNER_TEMP}/nuvio-flatpak-build" scripts/linux/nuvio-flatpak.yml
           flatpak build-bundle "${RUNNER_TEMP}/nuvio-flatpak-repo" "${bundle}" com.nuvio.media.desktop
