@@ -54,9 +54,12 @@ std::string resultName(XrInstance instance, XrResult result) {
     return std::to_string(static_cast<int>(result));
 }
 
+void diagnoseRuntimeDiscovery();
+
 std::string failure(XrInstance instance, const char *operation, XrResult result) {
     const std::string description = std::string(operation) + "=" + resultName(instance, result);
     appendDiagnostic("status=unavailable scope=runtime-system reason=" + description);
+    diagnoseRuntimeDiscovery();
     if (instance != XR_NULL_HANDLE) xrDestroyInstance(instance);
     return "unavailable:" + description;
 }
@@ -348,7 +351,6 @@ std::string runtimeStatus() {
     uint32_t extensionCount = 0;
     XrResult result = xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionCount, nullptr);
     if (XR_FAILED(result)) {
-        diagnoseRuntimeDiscovery();
         return failure(XR_NULL_HANDLE, "enumerate-extensions", result);
     }
 
@@ -385,7 +387,6 @@ std::string runtimeStatus() {
 
     result = xrCreateInstance(&createInfo, &instance);
     if (XR_FAILED(result)) {
-        diagnoseRuntimeDiscovery();
         return failure(XR_NULL_HANDLE, "create-instance", result);
     }
 

@@ -2608,9 +2608,12 @@ JNIEXPORT jboolean JNICALL NP(initGtkEarly)(JNIEnv *, jobject) {
 static const char *openXrResultName(XrResult result) {
     switch (result) {
         case XR_ERROR_INITIALIZATION_FAILED: return "XR_ERROR_INITIALIZATION_FAILED";
+        case XR_ERROR_RUNTIME_FAILURE: return "XR_ERROR_RUNTIME_FAILURE";
         case XR_ERROR_EXTENSION_NOT_PRESENT: return "XR_ERROR_EXTENSION_NOT_PRESENT";
+        case XR_ERROR_LIMIT_REACHED: return "XR_ERROR_LIMIT_REACHED";
         case XR_ERROR_RUNTIME_UNAVAILABLE: return "XR_ERROR_RUNTIME_UNAVAILABLE";
         case XR_ERROR_API_VERSION_UNSUPPORTED: return "XR_ERROR_API_VERSION_UNSUPPORTED";
+        case XR_ERROR_OUT_OF_MEMORY: return "XR_ERROR_OUT_OF_MEMORY";
         default: return "unknown";
     }
 }
@@ -2644,6 +2647,7 @@ static void logVrRuntimeEnvironment(const char *stage) {
 }
 
 static XrResult probeVrRuntime() {
+    logVrRuntimeEnvironment("probe-start");
     uint32_t extensionCount = 0;
     XrResult result = xrEnumerateInstanceExtensionProperties(
         nullptr, 0, &extensionCount, nullptr);
