@@ -41,6 +41,14 @@ internal fun mpvMediaInfo(property: (String) -> String?): PlayerMediaInfo {
         },
         bitDepth = property("video-params/pixelformat")?.let(::mpvBitDepth),
     )
+}
+
+private fun mpvDecoderDiagnostics(property: (String) -> String?): String? {
+    val hardwareDecoder = property("hwdec-current")?.takeIf { it.isNotBlank() && it != "no" }
+    return hardwareDecoder?.uppercase() ?: property("video-decoder")
+        ?.takeIf(String::isNotBlank)
+        ?.let { "Software ($it)" }
+}
 
 private fun mpvBitDepth(pixelFormat: String): Int? = when {
     pixelFormat.contains("12") -> 12
