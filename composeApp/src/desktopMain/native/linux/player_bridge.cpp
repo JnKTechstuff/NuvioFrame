@@ -76,6 +76,7 @@ struct Player {
     std::unique_ptr<nuvio::OpenXrMpvRenderer> vrRenderer;
     std::mutex vrMutex;
     Window vrHostWindow = 0;
+    bool steamVrLogsCollected = false;
 #endif
     std::thread eventThread;
     std::atomic<bool> running{false};
@@ -2648,6 +2649,77 @@ static void logVrRuntimeEnvironment(const char *stage) {
     }
 }
 
+static void collectSteamVrFailureLogs() {
+    const char *dataDir = g_get_user_data_dir();
+    const char *homeDir = std::getenv("HOME");
+    const std::filesystem::path dataLogDir =
+        (dataDir && *dataDir ? std::filesystem::path(dataDir) : std::filesystem::path(".")) /
+        "Steam/logs";
+    const std::filesystem::path homeLogDir =
+        (homeDir && *homeDir ? std::filesystem::path(homeDir) : std::filesystem::path(".")) /
+        ".local/share/Steam/logs";
+    std::vector<std::filesystem::path> logDirs{dataLogDir};
+    if (homeLogDir != dataLogDir) logDirs.push_back(homeLogDir);
+    std::error_code ec;
+    std::vector<std::filesystem::directory_entry> candidates;
+    for (const auto &logDir : logDirs) {
+        ec.clear();
+        if (!std::filesystem::is_directory(logDir, ec)) continue;
+        for (std::filesystem::directory_iterator it(logDir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const std::string name = it->path().filename().string();
+            const bool clientLog = name.rfind("xrclient", 0) == 0 || name.rfind("vrclient", 0) == 0;
+            const bool runtimeLog = name == "vrserver.txt" || name == "vrcompositor.txt";
+            if ((clientLog || runtimeLog) && it->path().extension() == ".txt") candidates.push_back(*it);
+        }
+    }
+    if (candidates.empty()) {
+        appendHardwareDiagnosticLine("warn", "nuvio-vr",
+            "event=STEAMVR_LOG_COLLECTION status=no-log-files data-path=" + dataLogDir.string() +
+            " home-path=" + homeLogDir.string());
+        return;
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
+        std::error_code leftError, rightError;
+        return a.last_write_time(leftError) > b.last_write_time(rightError);
+    });
+    if (candidates.size() > 4) candidates.resize(4);
+    appendHardwareDiagnosticLine("info", "nuvio-vr",
+        "event=STEAMVR_LOG_COLLECTION status=started paths=" + dataLogDir.string() + "," + homeLogDir.string() +
+        " files=" + std::to_string(candidates.size()));
+
+    const std::vector<std::string> needles = {
+        "error", "failed", "failure", "init_internal", "openxr", "shared memory",
+        "peercred", "permission", "/dev/shm"
+    };
+    size_t emitted = 0;
+    for (const auto &entry : candidates) {
+        const uintmax_t size = entry.file_size(ec);
+        if (ec) { ec.clear(); continue; }
+        constexpr uintmax_t maxReadBytes = 256 * 1024;
+        std::ifstream input(entry.path(), std::ios::binary);
+        if (!input) continue;
+        if (size > maxReadBytes) input.seekg(static_cast<std::streamoff>(size - maxReadBytes));
+        std::string line;
+        size_t fileLines = 0;
+        while (emitted < 48 && fileLines < 16 && std::getline(input, line)) {
+            std::string lower = line;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (std::none_of(needles.begin(), needles.end(), [&](const auto &needle) {
+                    return lower.find(needle) != std::string::npos;
+                })) continue;
+            if (line.size() > 1200) line.resize(1200);
+            appendHardwareDiagnosticLine("warn", "steamvr-log",
+                "file=" + entry.path().filename().string() + " " + line);
+            ++fileLines;
+            ++emitted;
+        }
+    }
+    appendHardwareDiagnosticLine("info", "nuvio-vr",
+        "event=STEAMVR_LOG_COLLECTION status=complete lines=" + std::to_string(emitted));
+}
+
 static XrResult probeVrRuntime() {
     logVrRuntimeEnvironment("probe-start");
     uint32_t extensionCount = 0;
@@ -3199,6 +3271,10 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
                 "event=ACTIVATE_FAILED stage=runtime result=" +
                 std::to_string(static_cast<int>(runtimeResult)) +
                 " name=" + openXrResultName(runtimeResult));
+            if (!p->steamVrLogsCollected) {
+                p->steamVrLogsCollected = true;
+                collectSteamVrFailureLogs();
+            }
             return JNI_FALSE;
         }
         auto renderer = nuvio::OpenXrMpvRenderer::create(
