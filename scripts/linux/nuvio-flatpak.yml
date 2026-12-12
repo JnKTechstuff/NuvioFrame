@@ -39,7 +39,6 @@ finish-args:
   - --filesystem=xdg-config/openvr
   - --filesystem=xdg-data/Steam/logs
   - --filesystem=/opt/steamvr:ro
-  - --filesystem=xdg-run
   - --filesystem=xdg-run/pipewire-0:ro
   - --filesystem=xdg-run/discord-ipc-0
   - --filesystem=xdg-run/app/com.discordapp.Discord:create
