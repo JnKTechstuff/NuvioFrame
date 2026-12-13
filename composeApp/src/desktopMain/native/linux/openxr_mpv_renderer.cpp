@@ -297,7 +297,7 @@ private:
         const char *glVersion = reinterpret_cast<const char *>(glGetString(GL_VERSION));
         const char *glVendor = reinterpret_cast<const char *>(glGetString(GL_VENDOR));
         const char *glRenderer = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
-        log("mpv OpenGL render context ready; GL=" + std::string(glVersion ? glVersion : "unknown") +
+        log("event=MPV_RENDER_CONTEXT_READY api=opengl GL=" + std::string(glVersion ? glVersion : "unknown") +
             " vendor=" + (glVendor ? glVendor : "unknown") +
             " renderer=" + (glRenderer ? glRenderer : "unknown"));
         finishInitialization(true, {});

@@ -3392,24 +3392,28 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
             }, rendererError);
     };
     auto keepFlatRendererIfNeeded = [&]() {
+        auto fallback = createRenderer(&error);
+        if (!fallback) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr",
+                "event=FLAT_RENDER_FALLBACK_FAILED reason=" + error);
+            return;
+        }
+        appendHardwareDiagnosticLine("info", "nuvio-vr",
+            "event=MPV_RENDER_CONTEXT_READY stage=flat-fallback current-vo=" +
+            diagnosticProperty(p->mpv, "current-vo"));
         const int libmpvResult = mpv_set_property_string(p->mpv, "options/vo", "libmpv");
         if (libmpvResult < 0 || !waitForVideoOutput(p->mpv, "libmpv")) {
+            fallback->stop();
             appendHardwareDiagnosticLine("error", "nuvio-vr",
                 "event=FLAT_RENDER_FALLBACK_OUTPUT_FAILED result=" + std::to_string(libmpvResult) +
                 " current-vo=" + diagnosticProperty(p->mpv, "current-vo"));
             return;
         }
-        auto fallback = createRenderer(&error);
-        if (fallback) {
-            const bool recovered = refreshPlaybackAfterOutputChange(p, "libmpv", fallback.get());
-            p->vrRenderer = std::move(fallback);
-            appendHardwareDiagnosticLine("warning", "nuvio-vr",
-                "event=FLAT_RENDER_FALLBACK vo=" + diagnosticProperty(p->mpv, "current-vo") +
-                " playback-recovered=" + (recovered ? "yes" : "no"));
-        } else {
-            appendHardwareDiagnosticLine("error", "nuvio-vr",
-                "event=FLAT_RENDER_FALLBACK_FAILED reason=" + error);
-        }
+        const bool recovered = refreshPlaybackAfterOutputChange(p, "libmpv", fallback.get());
+        p->vrRenderer = std::move(fallback);
+        appendHardwareDiagnosticLine("warning", "nuvio-vr",
+            "event=FLAT_RENDER_FALLBACK vo=" + diagnosticProperty(p->mpv, "current-vo") +
+            " playback-recovered=" + (recovered ? "yes" : "no"));
     };
     auto restoreGpuOutput = [&](const char *event) {
         const int result = mpv_set_property_string(p->mpv, "options/vo", "gpu");
@@ -3467,23 +3471,27 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
             }
             return JNI_FALSE;
         }
-        // Select libmpv before creating its render context. Switching VO after
-        // context creation forces a live V4L2 queue reconfiguration on Frame.
+        // mpv's libmpv VO requires an existing render context. Create that
+        // context first, then switch outputs and explicitly recover playback.
+        auto renderer = createRenderer(&error);
+        if (!renderer) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr",
+                "event=ACTIVATE_FAILED stage=renderer reason=" + error);
+            return JNI_FALSE;
+        }
+        appendHardwareDiagnosticLine("info", "nuvio-vr",
+            "event=MPV_RENDER_CONTEXT_READY stage=activate current-vo=" +
+            diagnosticProperty(p->mpv, "current-vo"));
         const int voResult = mpv_set_property_string(p->mpv, "options/vo", "libmpv");
         if (voResult < 0 || !waitForVideoOutput(p->mpv, "libmpv")) {
             appendHardwareDiagnosticLine("error", "nuvio-vr",
                 "event=ACTIVATE_FAILED stage=video-output result=" + std::to_string(voResult) +
                 " current-vo=" + diagnosticProperty(p->mpv, "current-vo"));
+            renderer->stop();
             restoreGpuOutput("ACTIVATE_FALLBACK");
             return JNI_FALSE;
         }
         appendHardwareDiagnosticLine("info", "nuvio-vr", "event=VIDEO_OUTPUT_READY vo=libmpv");
-        auto renderer = createRenderer(&error);
-        if (!renderer) {
-            appendHardwareDiagnosticLine("error", "nuvio-vr", "event=ACTIVATE_FAILED stage=renderer reason=" + error);
-            restoreGpuOutput("ACTIVATE_FALLBACK");
-            return JNI_FALSE;
-        }
         if (!refreshPlaybackAfterOutputChange(p, "libmpv", renderer.get())) {
             appendHardwareDiagnosticLine("error", "nuvio-vr",
                 "event=ACTIVATE_FAILED stage=video-frame-refresh; restoring baseline gpu output");
