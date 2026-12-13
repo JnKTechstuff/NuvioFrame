@@ -2835,7 +2835,7 @@ static bool refreshPlaybackAfterOutputChange(Player *player, const char *expecte
     int wasPaused = 0;
     const bool pauseStateKnown = mpv_get_property(player->mpv, "pause", MPV_FORMAT_FLAG, &wasPaused) >= 0;
     if (pauseStateKnown && wasPaused) {
-        const int unpause = 0;
+        int unpause = 0;
         mpv_set_property(player->mpv, "pause", MPV_FORMAT_FLAG, &unpause);
     }
     auto restorePause = [&]() {
