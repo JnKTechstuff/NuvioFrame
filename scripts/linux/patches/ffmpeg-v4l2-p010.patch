@@ -43,7 +43,7 @@ index 23474ee..025f327 100644
 +    int i;
      int ret;
  
-+    packet_count++;
++    const unsigned int packet_number = __atomic_add_fetch(&packet_count, 1, __ATOMIC_RELAXED);
 +    for (i = 0; i + 4 < pkt->size && nal_count < 4; i++) {
 +        int prefix = pkt->data[i] == 0 && pkt->data[i + 1] == 0 &&
 +                     pkt->data[i + 2] == 1 ? 3 :
@@ -54,12 +54,12 @@ index 23474ee..025f327 100644
 +            i += prefix;
 +        }
 +    }
-+    if (packet_count <= 180 || packet_count % 60 == 0 ||
++    if (packet_number <= 180 || packet_number % 60 == 0 ||
 +        pkt->size > out->plane_info[0].length)
 +        av_log(logger(out), AV_LOG_VERBOSE,
 +               "STEAMFRAME_DIAG packet n=%u size=%d capacity=%zu pts=%" PRId64
 +               " dts=%" PRId64 " key=%d nal-count=%u nal-types=%u,%u,%u,%u\n",
-+               packet_count, pkt->size, out->plane_info[0].length,
++               packet_number, pkt->size, out->plane_info[0].length,
 +               pkt->pts, pkt->dts, !!(pkt->flags & AV_PKT_FLAG_KEY),
 +               nal_count, nal_types[0], nal_types[1], nal_types[2], nal_types[3]);
 +    if (pkt->size > out->plane_info[0].length) {
@@ -243,21 +243,29 @@ index be1df37..1f2dc9d 100644
      if (pfd.revents & POLLPRI) {
          ret = v4l2_handle_event(ctx);
          if (ret < 0) {
-@@ -360,6 +377,21 @@ start:
+@@ -360,6 +377,29 @@ start:
          }
      }
  
 +    if (pfd.revents & POLLERR) {
++        /* VO changes can leave V4L2 queues busy for many poll cycles. Keep
++         * the first diagnostic and periodic samples without flooding mpv's
++         * bounded log queue and obscuring the original transition. */
++        static unsigned int steamframePollErrCount;
++        const unsigned int pollErrNumber = __atomic_add_fetch(
++            &steamframePollErrCount, 1, __ATOMIC_RELAXED);
 +        if (timeout == 0) {
 +            if (!ctx->buffers)
 +                return NULL;
 +
 +            for (i = 0; i < ctx->num_buffers; i++) {
-+                if (ctx->buffers[i].status != V4L2BUF_AVAILABLE)
++                if (ctx->buffers[i].status != V4L2BUF_AVAILABLE &&
++                    (pollErrNumber == 1 || pollErrNumber % 10000 == 0))
 +                    av_log(logger(ctx), AV_LOG_WARNING, "%s POLLERR\n", ctx->name);
 +            }
 +        } else {
-+            av_log(logger(ctx), AV_LOG_WARNING, "%s POLLERR\n", ctx->name);
++            if (pollErrNumber == 1 || pollErrNumber % 10000 == 0)
++                av_log(logger(ctx), AV_LOG_WARNING, "%s POLLERR\n", ctx->name);
 +        }
 +        return NULL;
 +    }
@@ -265,7 +273,7 @@ index be1df37..1f2dc9d 100644
      /* 2. dequeue the buffer */
      if (pfd.revents & (POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM)) {
  
-@@ -396,6 +428,23 @@ dequeue:
+@@ -396,6 +429,23 @@ dequeue:
              return NULL;
          }
  
@@ -276,12 +284,12 @@ index be1df37..1f2dc9d 100644
 +                                  &output_dq_count : &capture_dq_count;
 +            unsigned int bytesused = V4L2_TYPE_IS_MULTIPLANAR(buf.type) ?
 +                                     buf.m.planes[0].bytesused : buf.bytesused;
-+            ++*count;
-+            if (*count <= 180 || *count % 60 == 0 ||
-+                (buf.flags & V4L2_BUF_FLAG_ERROR && *count <= 600))
++            unsigned int sample_number = __atomic_add_fetch(count, 1, __ATOMIC_RELAXED);
++            if (sample_number <= 180 || sample_number % 60 == 0 ||
++                (buf.flags & V4L2_BUF_FLAG_ERROR && sample_number <= 600))
 +                av_log(logger(ctx), AV_LOG_VERBOSE,
 +                       "STEAMFRAME_DIAG dqbuf queue=%s n=%u index=%u sequence=%u bytesused=%u flags=0x%x pts-sec=%ld pts-usec=%ld\n",
-+                       ctx->name, *count, buf.index, buf.sequence, bytesused,
++                       ctx->name, sample_number, buf.index, buf.sequence, bytesused,
 +                       buf.flags, (long)buf.timestamp.tv_sec,
 +                       (long)buf.timestamp.tv_usec);
 +        }
@@ -289,7 +297,7 @@ index be1df37..1f2dc9d 100644
          if (ctx_to_m2mctx(ctx)->draining && !V4L2_TYPE_IS_OUTPUT(ctx->type)) {
              int bytesused = V4L2_TYPE_IS_MULTIPLANAR(buf.type) ?
                              buf.m.planes[0].bytesused : buf.bytesused;
-@@ -484,6 +533,10 @@ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfm
+@@ -484,6 +534,10 @@ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfm
      ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_TRY_FMT, fmt);
      if (ret)
          return AVERROR(EINVAL);
@@ -300,7 +308,7 @@ index be1df37..1f2dc9d 100644
  
      return 0;
  }
-@@ -499,8 +552,10 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
+@@ -499,8 +553,10 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
  
      if (pixfmt != AV_PIX_FMT_NONE) {
          ret = v4l2_try_raw_format(ctx, pixfmt);
@@ -312,18 +320,35 @@ index be1df37..1f2dc9d 100644
      }
  
      for (;;) {
-@@ -566,6 +621,10 @@ int ff_v4l2_context_set_status(V4L2Context* ctx, uint32_t cmd)
+@@ -566,6 +622,27 @@ int ff_v4l2_context_set_status(V4L2Context* ctx, uint32_t cmd)
      int ret;
  
      ret = ioctl(ctx_to_m2mctx(ctx)->fd, cmd, &type);
-+    av_log(logger(ctx), AV_LOG_WARNING,
-+           "STEAMFRAME_DIAG stream queue=%s command=%s result=%d errno=%d buffers=%d\n",
-+           ctx->name, cmd == VIDIOC_STREAMON ? "on" : "off", ret,
-+           ret < 0 ? errno : 0, ctx->num_buffers);
++    const int ioctl_errno = ret < 0 ? errno : 0;
++    /* Build 94 showed a successful STREAMON followed by EBUSY retries on
++     * Iris HEVC after source change. Treat EBUSY as already active only for
++     * this output queue, avoiding retries that stall the decoder. */
++    V4L2m2mContext *s = ctx_to_m2mctx(ctx);
++    if (ret < 0 && cmd == VIDIOC_STREAMON && ioctl_errno == EBUSY &&
++        s->wait_for_source_change && s->source_change_seen &&
++        V4L2_TYPE_IS_OUTPUT(ctx->type) && ctx->buffers) {
++        static unsigned int already_active_count;
++        const unsigned int count = __atomic_add_fetch(&already_active_count, 1, __ATOMIC_RELAXED);
++        if (count == 1 || count % 1000 == 0)
++            av_log(logger(ctx), AV_LOG_WARNING,
++                   "STEAMFRAME_DIAG STREAMON already active queue=%s; accepting EBUSY count=%u\n",
++                   ctx->name, count);
++        ret = 0;
++    }
++    if (ret < 0 || ioctl_errno == 0)
++        av_log(logger(ctx), ret < 0 ? AV_LOG_WARNING : AV_LOG_VERBOSE,
++               "STEAMFRAME_DIAG stream queue=%s command=%s result=%d errno=%d buffers=%d\n",
++               ctx->name, cmd == VIDIOC_STREAMON ? "on" : "off", ret,
++               ret < 0 ? ioctl_errno : 0, ctx->num_buffers);
      if (ret < 0)
-         return AVERROR(errno);
+         return AVERROR(ioctl_errno);
  
-@@ -627,6 +686,7 @@ int ff_v4l2_context_enqueue_packet(V4L2Context* ctx, const AVPacket* pkt)
+@@ -627,6 +687,7 @@ int ff_v4l2_context_enqueue_packet(V4L2Context* ctx, const AVPacket* pkt)
  int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
  {
      V4L2Buffer *avbuf;
@@ -331,7 +356,7 @@ index be1df37..1f2dc9d 100644
  
      /*
       * timeout=-1 blocks until:
-@@ -641,6 +701,20 @@ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+@@ -641,6 +702,20 @@ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
          return AVERROR(EAGAIN);
      }
  
@@ -352,7 +377,7 @@ index be1df37..1f2dc9d 100644
      return ff_v4l2_buffer_buf_to_avframe(frame, avbuf);
  }
  
-@@ -693,7 +767,18 @@ int ff_v4l2_context_get_format(V4L2Context* ctx, int probe)
+@@ -693,7 +768,18 @@ int ff_v4l2_context_get_format(V4L2Context* ctx, int probe)
  
  int ff_v4l2_context_set_format(V4L2Context* ctx)
  {
@@ -372,7 +397,7 @@ index be1df37..1f2dc9d 100644
  }
  
  void ff_v4l2_context_release(V4L2Context* ctx)
-@@ -729,6 +814,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -729,6 +815,8 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      req.count = ctx->num_buffers;
      req.memory = V4L2_MEMORY_MMAP;
      req.type = ctx->type;
@@ -381,7 +406,7 @@ index be1df37..1f2dc9d 100644
      ret = ioctl(s->fd, VIDIOC_REQBUFS, &req);
      if (ret < 0) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_REQBUFS failed: %s\n", ctx->name, strerror(errno));
-@@ -736,6 +823,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -736,6 +824,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
      }
  
      ctx->num_buffers = req.count;
@@ -389,7 +414,7 @@ index be1df37..1f2dc9d 100644
      ctx->buffers = av_mallocz(ctx->num_buffers * sizeof(V4L2Buffer));
      if (!ctx->buffers) {
          av_log(logger(ctx), AV_LOG_ERROR, "%s malloc enomem\n", ctx->name);
-@@ -746,9 +834,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -746,9 +835,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
          ctx->buffers[i].context = ctx;
          ret = ff_v4l2_buffer_initialize(&ctx->buffers[i], i);
          if (ret < 0) {

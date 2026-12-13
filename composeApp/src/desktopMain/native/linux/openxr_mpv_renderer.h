@@ -3,8 +3,9 @@
 #include <mpv/client.h>
 #include <X11/Xlib.h>
 
-#include <memory>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace nuvio {
@@ -34,8 +35,11 @@ struct VrPlaybackConfig {
 class OpenXrMpvRenderer {
 public:
     using LogCallback = std::function<void(const std::string &)>;
+    using InputCallback = std::function<void(const std::string &, double)>;
+    using PointerCallback = std::function<void(double, double, bool)>;
     static std::unique_ptr<OpenXrMpvRenderer> create(
-        mpv_handle *mpv, Window hostWindow, LogCallback log, std::string *error);
+        mpv_handle *mpv, Window hostWindow, LogCallback log, InputCallback input,
+        PointerCallback pointer, std::string *error);
     ~OpenXrMpvRenderer();
 
     OpenXrMpvRenderer(const OpenXrMpvRenderer &) = delete;
@@ -43,6 +47,7 @@ public:
 
     bool setConfig(const VrPlaybackConfig &config, std::string *error);
     bool isRunning() const;
+    uint64_t videoFrameUpdateCount() const;
     void stop();
 
 private:

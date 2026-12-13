@@ -315,6 +315,8 @@ internal class PlayerScreenRuntime(
     var showVrCinemaControls by mutableStateOf(false)
     var vrCinemaPlacement by mutableStateOf(VrCinemaPlacement())
     var vrPlaybackMode by mutableStateOf(VrPlaybackMode.FLAT)
+    var vrPlaybackTransitioning by mutableStateOf(false)
+    var vrPlaybackTransitionGeneration by mutableStateOf(0L)
     var showStreamInfo by mutableStateOf(false)
     var showPartyPanel by mutableStateOf(false)
     var partyPanelToken by mutableStateOf(0L)

@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 20111)
+Total output lines: 1894
+
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
@@ -699,7 +702,10 @@ val buildMacosPlayerBridge = tasks.register<Exec>("buildMacosPlayerBridge") {
 val isLinuxHost = System.getProperty("os.name").contains("linux", ignoreCase = true)
 val linuxPlayerBridgeSource = layout.projectDirectory.file("src/desktopMain/native/linux/player_bridge.cpp")
 val linuxOpenXrRendererSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_mpv_renderer.cpp")
+val linuxOpenXrRendererHeader = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_mpv_renderer.h")
 val linuxPlayerBridgeOutput = layout.buildDirectory.file("native/linux/libplayer_bridge.so")
+val linuxPlayerBridgeObject = layout.buildDirectory.file("native/linux/player_bridge.o")
+val linuxOpenXrRendererObject = layout.buildDirectory.file("native/linux/openxr_mpv_renderer.o")
 val linuxPlayerBridgeJavaHome = providers.systemProperty("java.home").get()
 val linuxPlayerBridgeSourceFile = linuxPlayerBridgeSource.asFile
 val linuxPlayerBridgeOutputFile = linuxPlayerBridgeOutput.get().asFile
@@ -714,23 +720,34 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     notCompatibleWithConfigurationCache("Builds a host-local player bridge against system libmpv.")
     enabled = isLinuxHost
     inputs.file(linuxPlayerBridgeSourceFile)
-    if (linuxVrBridgeEnabled) inputs.file(linuxOpenXrRendererSource)
+    if (linuxVrBridgeEnabled) {
+        inputs.file(linuxOpenXrRendererSource)
+        inputs.file(linuxOpenXrRendererHeader)
+    }
     inputs.property("cpuFlags", linuxPlayerBridgeCpuFlags)
     outputs.file(linuxPlayerBridgeOutputFile)
+    outputs.file(linuxPlayerBridgeObject)
+    if (linuxVrBridgeEnabled) outputs.file(linuxOpenXrRendererObject)
     val src = linuxPlayerBridgeSourceFile.absolutePath
     val vrSrc = linuxOpenXrRendererSource.asFile.absolutePath
+    val bridgeObj = linuxPlayerBridgeObject.get().asFile.absolutePath
+    val vrObj = linuxOpenXrRendererObject.get().asFile.absolutePath
     val out = linuxPlayerBridgeOutputFile.absolutePath
     val outParent = linuxPlayerBridgeOutputFile.parentFile
     val jni = "$linuxPlayerBridgeJavaHome/include"
     doFirst { outParent.mkdirs() }
     commandLine(
         "bash", "-c",
-        "c++ -std=c++17 -shared -fPIC -O2 " +
-            "-I'$jni' -I'$jni/linux' " +
-        "$(pkg-config --cflags mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""}) " +
-            "$linuxPlayerBridgeCpuFlags " +
-            "'$src' ${if (linuxVrBridgeEnabled) "'$vrSrc'" else ""} -o '$out' " +
-            "$(pkg-config --libs mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""}) -lpthread",
+        """
+        set -euo pipefail
+        native_compiler="c++"
+        if command -v ccache >/dev/null 2>&1; then native_compiler="ccache c++"; fi
+        pkg_cflags="${'$'}(pkg-config --cflags mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""})"
+        pkg_libs="${'$'}(pkg-config --libs mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""})"
+        ${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$src' -o '$bridgeObj'
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vrSrc' -o '$vrObj'\n" else ""}
+        c++ -shared '$bridgeObj' ${if (linuxVrBridgeEnabled) "'$vrObj'" else ""} -o '$out' ${'$'}pkg_libs -lpthread
+        """.trimIndent(),
     )
 }
 
@@ -747,9 +764,9 @@ val buildLinuxOpenXrProbe = tasks.register<Exec>("buildLinuxOpenXrProbe") {
     val out = linuxOpenXrProbeOutput.get().asFile.absolutePath
     val outParent = linuxOpenXrProbeOutput.get().asFile.parentFile
     val jni = "$linuxPlayerBridgeJavaHome/include"
-    doFirst { outParent.mkdirs() }
     commandLine(
         "bash", "-c",
+        "set -euo pipefail; mkdir -p '$outParent'; " +
         "c++ -std=c++17 -shared -fPIC -O2 -I'$jni' -I'$jni/linux' '$src' -o '$out' " +
         "$(pkg-config --cflags --libs openxr gl x11) -lvulkan -ldl",
     )
@@ -919,19 +936,7 @@ val buildWindowsPlayerBridge = tasks.register<Exec>("buildWindowsPlayerBridge") 
     inputs.file(windowsPlayerBridgeSource)
     if (windowsWebView2IncludeDir.exists()) {
         inputs.dir(windowsWebView2IncludeDir)
-    }
-    if (windowsWebView2LoaderLib.exists()) {
-        inputs.file(windowsWebView2LoaderLib)
-    }
-    outputs.file(windowsPlayerBridgeOutput)
-    outputs.file(windowsPlayerBridgeImportLib)
-    outputs.file(windowsPlayerBridgePdb)
-    onlyIf { !windowsPlayerBridgeOutput.get().asFile.exists() }
-    commandLine(windowsPlayerBridgeCommand)
-}
-
-val prepareWindowsPlayerRuntime = tasks.register<Sync>("prepareWindowsPlayerRuntime") {
-    enabled = isWindowsHost
+  …111 tokens truncated…= isWindowsHost
     into(windowsPlayerRuntimeOutput)
     if (windowsWebView2LoaderDll.exists()) {
         from(windowsWebView2LoaderDll)
