@@ -397,8 +397,8 @@ fun newestDirectory(root: File): File? =
 fun jpackageCompatibleVersion(version: String): String {
     val versionCore = version.substringBefore('-').substringBefore('+').trim()
     val parts = versionCore.split('.').filter { it.isNotBlank() }
-    require(parts.isNotEmpty() && parts.size <= 3) {
-        "Desktop package version must use one to three numeric components: $version"
+    require(parts.isNotEmpty() && parts.size <= 4) {
+        "Desktop package version must use one to four numeric components: $version"
     }
     val numbers = parts.map { part ->
         part.toIntOrNull() ?: error("Desktop package version component is not numeric: $version")
@@ -406,6 +406,9 @@ fun jpackageCompatibleVersion(version: String): String {
     require(numbers.all { it >= 0 }) {
         "Desktop package version components must not be negative: $version"
     }
+    // Retry/build suffixes remain in desktopReleaseVersionName and artifact filenames,
+    // while installer metadata uses the first three components supported by jpackage.
+    if (numbers.size == 4) numbers.removeAt(3)
     while (numbers.size < 3) {
         numbers += 0
     }
