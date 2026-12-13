@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 21863)
-Total output lines: 1763
-
 #define XR_USE_GRAPHICS_API_OPENGL
 #define XR_USE_PLATFORM_XLIB
 #define GL_GLEXT_PROTOTYPES
@@ -826,7 +823,155 @@ private:
         swapchain.handle = XR_NULL_HANDLE;
         swapchain.images.clear();
         swapchain.width = swapchain.height = 0;
-   …1863 tokens truncated…;
+    }
+
+    XrResult createSwapchains(std::string *error) {
+        uint32_t viewCount = 0;
+        XrResult result = xrEnumerateViewConfigurationViews(
+            xrInstance_, xrSystem_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+            0, &viewCount, nullptr);
+        if (XR_FAILED(result) || viewCount < 2) {
+            failXr(error, "enumerate stereo views", result);
+            return XR_FAILED(result) ? result : XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
+        }
+        viewConfig_.resize(viewCount);
+        for (auto &view : viewConfig_) view.type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
+        result = xrEnumerateViewConfigurationViews(
+            xrInstance_, xrSystem_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+            viewCount, &viewCount, viewConfig_.data());
+        if (XR_FAILED(result)) {
+            failXr(error, "read stereo view configuration", result);
+            return result;
+        }
+
+        uint32_t formatCount = 0;
+        result = xrEnumerateSwapchainFormats(xrSession_, 0, &formatCount, nullptr);
+        if (XR_FAILED(result)) {
+            failXr(error, "enumerate swapchain formats", result);
+            return result;
+        }
+        std::vector<int64_t> formats(formatCount);
+        result = xrEnumerateSwapchainFormats(xrSession_, formatCount, &formatCount, formats.data());
+        if (XR_FAILED(result)) {
+            failXr(error, "read swapchain formats", result);
+            return result;
+        }
+        const int64_t format = std::find(formats.begin(), formats.end(), kGlRgba8) != formats.end()
+            ? kGlRgba8 : (formats.empty() ? 0 : formats.front());
+        if (format == 0) {
+            if (error) *error = "OpenXR runtime returned no compatible color swapchain formats";
+            return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+        }
+        swapchainFormat_ = format;
+
+        swapchains_.resize(viewCount);
+        for (uint32_t eye = 0; eye < viewCount; ++eye) {
+            auto &swapchain = swapchains_[eye];
+            swapchain.width = viewConfig_[eye].recommendedImageRectWidth;
+            swapchain.height = viewConfig_[eye].recommendedImageRectHeight;
+            XrSwapchainCreateInfo createInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+            createInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+            createInfo.format = format;
+            createInfo.sampleCount = 1;
+            createInfo.width = swapchain.width;
+            createInfo.height = swapchain.height;
+            createInfo.faceCount = 1;
+            createInfo.arraySize = 1;
+            createInfo.mipCount = 1;
+            result = xrCreateSwapchain(xrSession_, &createInfo, &swapchain.handle);
+            if (XR_FAILED(result)) {
+                failXr(error, "create OpenXR swapchain", result);
+                return result;
+            }
+            uint32_t imageCount = 0;
+            result = xrEnumerateSwapchainImages(swapchain.handle, 0, &imageCount, nullptr);
+            if (XR_FAILED(result)) {
+                failXr(error, "enumerate OpenXR swapchain images", result);
+                return result;
+            }
+            if (imageCount == 0) {
+                if (error) *error = "OpenXR created a swapchain with no images";
+                return XR_ERROR_RUNTIME_FAILURE;
+            }
+            swapchain.images.resize(imageCount);
+            for (auto &image : swapchain.images) image.type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR;
+            result = xrEnumerateSwapchainImages(
+                swapchain.handle, imageCount, &imageCount,
+                reinterpret_cast<XrSwapchainImageBaseHeader *>(swapchain.images.data()));
+            if (XR_FAILED(result)) {
+                failXr(error, "read OpenXR swapchain images", result);
+                return result;
+            }
+        }
+        return XR_SUCCESS;
+    }
+
+    bool createVideoTexture(int width, int height, std::string *error) {
+        if (!framebuffer_) glGenFramebuffers(1, &framebuffer_);
+        if (!videoFramebuffer_) glGenFramebuffers(1, &videoFramebuffer_);
+        if (videoTexture_) glDeleteTextures(1, &videoTexture_);
+        glGenTextures(1, &videoTexture_);
+        glBindTexture(GL_TEXTURE_2D, videoTexture_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        videoTextureWidth_ = width;
+        videoTextureHeight_ = height;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, videoTextureWidth_, videoTextureHeight_,
+                     0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindFramebuffer(GL_FRAMEBUFFER, videoFramebuffer_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, videoTexture_, 0);
+        const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (!complete && error) *error = "Could not create the VR video frame texture";
+        return complete;
+    }
+
+    bool renderXrFrame(const VrPlaybackConfig &config) {
+        lastFrameFailure_.clear();
+        if (!pollXrEvents()) {
+            if (lastFrameFailure_.empty()) lastFrameFailure_ = "OpenXR session exited or was lost";
+            return false;
+        }
+        if (!sessionRunning_) return true;
+        if (config.mode == VrDisplayMode::Immersive) {
+            std::string resourceError;
+            if (!ensureImmersiveResources(config, &resourceError)) {
+                lastFrameFailure_ = "immersive resources: " + resourceError;
+                return false;
+            }
+        }
+        XrFrameWaitInfo waitInfo{XR_TYPE_FRAME_WAIT_INFO};
+        XrFrameState frameState{XR_TYPE_FRAME_STATE};
+        XrResult result = xrWaitFrame(xrSession_, &waitInfo, &frameState);
+        if (XR_FAILED(result)) {
+            lastFrameFailure_ = "xrWaitFrame: " + xrError(xrInstance_, result);
+            return false;
+        }
+        XrFrameBeginInfo beginInfo{XR_TYPE_FRAME_BEGIN_INFO};
+        result = xrBeginFrame(xrSession_, &beginInfo);
+        if (XR_FAILED(result)) {
+            lastFrameFailure_ = "xrBeginFrame: " + xrError(xrInstance_, result);
+            return false;
+        }
+        auto failFrame = [this, &frameState](const std::string &reason) {
+            XrFrameEndInfo emptyEndInfo{XR_TYPE_FRAME_END_INFO};
+            emptyEndInfo.displayTime = frameState.predictedDisplayTime;
+            emptyEndInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            const XrResult endResult = xrEndFrame(xrSession_, &emptyEndInfo);
+            lastFrameFailure_ = lastFrameFailure_.empty() ? reason : reason + "; " + lastFrameFailure_;
+            if (XR_FAILED(endResult)) {
+                lastFrameFailure_ += "; xrEndFrame: " + xrError(xrInstance_, endResult);
+            }
+            return false;
+        };
+        if (!frameState.shouldRender) {
+            XrFrameEndInfo emptyEndInfo{XR_TYPE_FRAME_END_INFO};
+            emptyEndInfo.displayTime = frameState.predictedDisplayTime;
+            emptyEndInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            result = xrEndFrame(xrSession_, &emptyEndInfo);
+            if (XR_FAILED(result)) lastFrameFailure_ = "xrEndFrame(no-render): " + xrError(xrInstance_, result);
             return XR_SUCCEEDED(result);
         }
         updateControllerInput(frameState.predictedDisplayTime, config);

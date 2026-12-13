@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 46111)
-Total output lines: 3730
-
 // Linux player bridge for Nuvio Desktop.
 //
 // Phase 1: embed libmpv into the host AWT Canvas's X11 window (via mpv's
@@ -872,7 +869,2033 @@ void compositeOverlay(Player *player) {
     // so Nuvio's loading screen — poster, title, spinner — shows over mpv's black
     // instead of a bare black screen. mpv is not decoding then, so it is free.
     bool loading = playerLoading(player);
-    // Also composite while paused: the "You're watching" pau…26111 tokens truncated…eCount() > frameUpdatesBefore
+    // Also composite while paused: the "You're watching" pause overlay only shows
+    // once the chrome has hidden, which is exactly when this gate used to go
+    // inactive — the page rendered it but it never reached mpv. mpv is not
+    // decoding while paused, so this is free.
+    bool paused = mpvGetFlag(player->mpv, "pause");
+    // toastTicks: bounded window for keyboard-feedback toasts; skip prompt /
+    // next-episode card: page elements shown over playing video with the chrome
+    // hidden (always visible on macOS/Windows, whose webviews are real layers).
+    bool active = loading || paused || player->overlayActive || player->fadeTicks > 0 ||
+                  player->toastTicks > 0 || player->skipPromptShown ||
+                  player->nextEpisodeShown || player->openingShown;
+    // Track the host (video) size BEFORE the activity gate: on resize/fullscreen
+    // the host canvas changes size but the overlay does not, so the controls +
+    // their click hit-area drift out of alignment. This must also run while the
+    // chrome is hidden — a resize then would otherwise leave the (input-topmost)
+    // overlay at its old, smaller size, and mouse motion in the uncovered region
+    // goes to mpv's window instead: the page never sees it and moving the mouse
+    // "sometimes" fails to reveal the controls.
+    XWindowAttributes hostWa;
+    if (XGetWindowAttributes(dpy, player->hostXid, &hostWa) && hostWa.width > 0 &&
+        hostWa.height > 0) {
+        XWindowAttributes ovWa0;
+        if (XGetWindowAttributes(dpy, player->overlayXid, &ovWa0) &&
+            (ovWa0.width != hostWa.width || ovWa0.height != hostWa.height)) {
+            // gtk_window_resize alone never lands here: GTK applies it in the
+            // frame-clock layout phase, and the redirected overlay's clock is
+            // stalled (the same stall the forcing below works around) — on
+            // mutter the sizes then mismatch forever. Resize the X window
+            // directly for immediate geometry/hit-area, and keep the GTK-side
+            // resize so the widget allocation follows on the forced clock tick.
+            // No early return: a transiently mis-sized snapshot beats a frozen
+            // overlay, and returning here would skip the clock forcing.
+            // GDK sizes are logical: it multiplies by the window's scale factor
+            // when it talks to X, while hostWa/ovWa0 above are X device pixels.
+            // Passing device pixels here made the overlay scale-times too large
+            // on a HiDPI output (3072x1782 host -> 6144x3564 overlay at scale 2),
+            // so the mismatch could never settle: every tick resized, took the
+            // overlay down and repushed it a tick later — a continuous
+            // add/remove cycle that reads on screen as flicker.
+            int ovScale = gdk_window_get_scale_factor(gw);
+            if (ovScale < 1) ovScale = 1;
+            const int logicalW = hostWa.width / ovScale;
+            const int logicalH = hostWa.height / ovScale;
+            gdk_window_resize(gw, logicalW, logicalH);
+            gtk_window_resize(GTK_WINDOW(player->gtkWindow), logicalW, logicalH);
+            // The X window now resizes, but the WebKit view renders at the GTK
+            // widget *allocation* size, and allocations are applied in the same
+            // stalled layout phase — the page would stay at the old size
+            // indefinitely. Allocate synchronously so the viewport follows now.
+            GtkAllocation alloc = {0, 0, logicalW, logicalH};
+            gtk_widget_size_allocate(player->gtkWindow, &alloc);
+            // Take the old-size overlay down while the sizes disagree: painting
+            // it 1:1 over a differently-sized window garbles the controls. The
+            // first snapshot at the settled size repushes it a tick later.
+            if (player->overlayPushed) {
+                const char *rm[] = {"overlay-remove", "0", nullptr};
+                mpv_command(player->mpv, rm);
+                player->overlayPushed = false;
+                releaseSnapshots(player);
+            }
+            wakeSnapshots(player);
+        }
+    }
+    if (!active) {
+        if (player->overlayPushed) {
+            const char *rm[] = {"overlay-remove", "0", nullptr};
+            mpv_command(player->mpv, rm);
+            player->overlayPushed = false;
+            releaseSnapshots(player);
+        }
+        return;
+    }
+    if (!player->snapInFlight && player->webview) {
+        if (player->snapCooldownTicks > 0) {
+            // Backing off after a watchdog reset: a stalled web process gets no
+            // relief from being asked again immediately.
+            player->snapCooldownTicks--;
+        } else if (player->snapSkip > 0) {
+            player->snapSkip--;
+        } else {
+            player->snapInFlight = true;
+            player->snapWaitTicks = 0;
+            if (!player->snapCancel) player->snapCancel = g_cancellable_new();
+            webkit_web_view_get_snapshot(player->webview, WEBKIT_SNAPSHOT_REGION_VISIBLE,
+                                         WEBKIT_SNAPSHOT_OPTIONS_TRANSPARENT_BACKGROUND,
+                                         player->snapCancel, onOverlaySnapshot,
+                                         new SnapCtx{player, player->snapGen});
+        }
+    } else if (player->snapInFlight && ++player->snapWaitTicks > 30) {
+        // Watchdog: a snapshot requested before the page starts loading (or after
+        // a web-process death) never calls back, which would freeze the overlay
+        // forever. Cancel it, invalidate its callback via the generation stamp
+        // (a late arrival must not race the replacement request), and retry
+        // after a short backoff.
+        NUVIO_ERR("snapshot stuck in flight >30 ticks, resetting (watchdog)");
+        player->snapGen++;
+        if (player->snapCancel) {
+            g_cancellable_cancel(player->snapCancel);
+            g_object_unref(player->snapCancel);
+            player->snapCancel = nullptr;
+        }
+        player->snapInFlight = false;
+        player->snapWaitTicks = 0;
+        player->snapCooldownTicks = 15;  // ~0.5s before retrying
+        // Repeated resets mean the snapshot pipeline is wedged (web process hung
+        // or dying): take the frozen overlay down so the stall reads as "controls
+        // faded out" instead of a hung UI painted over the video.
+        if (++player->snapResets >= 2 && player->overlayPushed) {
+            const char *rm[] = {"overlay-remove", "0", nullptr};
+            mpv_command(player->mpv, rm);
+            player->overlayPushed = false;
+            releaseSnapshots(player);
+        }
+    }
+    // The redirected (invisible) overlay window is never presented, so on some
+    // compositors (mutter's XWayland) its GTK frame clock stalls — freezing the
+    // page's CSS fades/spinners mid-flight, so hideChrome never fires and the
+    // loading screen never animates. Keep the clock ticking while we composite.
+    {
+        GdkWindow *ovGw = gtk_widget_get_window(player->gtkWindow);
+        GdkFrameClock *fc = ovGw ? gdk_window_get_frame_clock(ovGw) : nullptr;
+        if (fc) gdk_frame_clock_request_phase(fc, GDK_FRAME_CLOCK_PHASE_UPDATE);
+    }
+    if (!player->overlayActive && player->fadeTicks > 0) player->fadeTicks--;
+    if (player->toastTicks > 0) player->toastTicks--;
+}
+
+// Fast timer: composite the controls over the video (cheap while hidden).
+void updateDiagnosticMax(uint64_t &target, uint64_t value) {
+    target = std::max(target, value);
+}
+
+void appendUiPacingMetrics(Player *player, int64_t nowUs);
+
+gboolean compositorFrameTick(GtkWidget *, GdkFrameClock *clock, gpointer data) {
+    auto *player = static_cast<Player *>(data);
+    if (!playerAlive(player)) return G_SOURCE_REMOVE;
+    if (!clock) return G_SOURCE_CONTINUE;
+
+    const gint64 frameTimeUs = gdk_frame_clock_get_frame_time(clock);
+    const gint64 frameCounter = gdk_frame_clock_get_frame_counter(clock);
+    uint64_t currentFrameIntervalUs = 0;
+    if (frameTimeUs > 0 && player->uiLastFrameTimeUs > 0 &&
+        frameTimeUs > player->uiLastFrameTimeUs) {
+        currentFrameIntervalUs = static_cast<uint64_t>(frameTimeUs - player->uiLastFrameTimeUs);
+        player->uiFrameCallbackCount++;
+        player->uiFrameIntervalSumUs += currentFrameIntervalUs;
+        updateDiagnosticMax(player->uiFrameIntervalMaxUs, currentFrameIntervalUs);
+    }
+    if (frameTimeUs > 0) player->uiLastFrameTimeUs = frameTimeUs;
+
+    GdkFrameTimings *current = gdk_frame_clock_get_current_timings(clock);
+    gint64 refreshUs = current ? gdk_frame_timings_get_refresh_interval(current) : 0;
+    if (refreshUs <= 0) {
+        gint64 predictedPresentationUs = 0;
+        gdk_frame_clock_get_refresh_info(clock, frameTimeUs, &refreshUs, &predictedPresentationUs);
+    }
+    if (refreshUs > 0) {
+        player->uiRefreshIntervalUs = static_cast<uint64_t>(refreshUs);
+        if (currentFrameIntervalUs > static_cast<uint64_t>(refreshUs * 3 / 2)) {
+            player->uiFrameJankEstimate++;
+        }
+    }
+
+    if (frameCounter > 0) {
+        const gint64 firstCounter = std::max<gint64>(
+            player->uiLastProcessedFrameCounter + 1, frameCounter - 6);
+        if (firstCounter > player->uiLastProcessedFrameCounter + 1) {
+            player->uiFrameHistoryGaps += static_cast<uint64_t>(
+                firstCounter - player->uiLastProcessedFrameCounter - 1);
+            player->uiLastProcessedFrameCounter = firstCounter - 1;
+        }
+        for (gint64 counter = firstCounter; counter < frameCounter; ++counter) {
+            GdkFrameTimings *timings = gdk_frame_clock_get_timings(clock, counter);
+            if (!timings || !gdk_frame_timings_get_complete(timings)) break;
+            player->uiLastProcessedFrameCounter = counter;
+            player->uiCompletedFrameCount++;
+            const gint64 presentedUs = gdk_frame_timings_get_presentation_time(timings);
+            if (presentedUs <= 0) {
+                player->uiPresentUnavailableCount++;
+                continue;
+            }
+            player->uiPresentFeedbackCount++;
+            const gint64 timingFrameUs = gdk_frame_timings_get_frame_time(timings);
+            if (timingFrameUs > 0) {
+                const uint64_t latencyUs = static_cast<uint64_t>(
+                    std::llabs(presentedUs - timingFrameUs));
+                updateDiagnosticMax(player->uiPresentLatencyMaxUs, latencyUs);
+            }
+            const gint64 predictedUs = gdk_frame_timings_get_predicted_presentation_time(timings);
+            if (predictedUs > 0) {
+                const uint64_t errorUs = static_cast<uint64_t>(
+                    std::llabs(presentedUs - predictedUs));
+                updateDiagnosticMax(player->uiPresentPredictionErrorMaxUs, errorUs);
+            }
+            if (player->uiLastPresentedTimeUs > 0 && presentedUs > player->uiLastPresentedTimeUs) {
+                const uint64_t intervalUs = static_cast<uint64_t>(presentedUs - player->uiLastPresentedTimeUs);
+                player->uiPresentIntervalSumUs += intervalUs;
+                updateDiagnosticMax(player->uiPresentIntervalMaxUs, intervalUs);
+                const gint64 intervalRefresh = gdk_frame_timings_get_refresh_interval(timings);
+                if (intervalRefresh > 0 && intervalUs > static_cast<uint64_t>(intervalRefresh * 3 / 2)) {
+                    player->uiFrameJankEstimate++;
+                }
+            }
+            player->uiLastPresentedTimeUs = presentedUs;
+        }
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+bool steamFrameDiagnosticsEnabled() {
+    static const bool enabled = [] {
+        const char *value = getenv("NUVIO_STEAMFRAME_DIAGNOSTICS");
+        return value && strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
+gboolean compositeTick(gpointer data) {
+    auto *player = static_cast<Player *>(data);
+    if (!playerAlive(player)) return G_SOURCE_REMOVE;
+    if (!steamFrameDiagnosticsEnabled()) {
+        if (player->mpv && player->gtkWindow) compositeOverlay(player);
+        return G_SOURCE_CONTINUE;
+    }
+    const int64_t startUs = g_get_monotonic_time();
+    if (player->uiLastCompositeTickUs > 0 && startUs > player->uiLastCompositeTickUs) {
+        const uint64_t gapUs = static_cast<uint64_t>(startUs - player->uiLastCompositeTickUs);
+        player->uiCompositeGapSumUs += gapUs;
+        updateDiagnosticMax(player->uiCompositeGapMaxUs, gapUs);
+        if (gapUs > 50000) player->uiCompositeGapOver50ms++;
+    }
+    player->uiLastCompositeTickUs = startUs;
+    if (player->mpv && player->gtkWindow) compositeOverlay(player);
+    const int64_t endUs = g_get_monotonic_time();
+    const uint64_t durationUs = static_cast<uint64_t>(std::max<int64_t>(0, endUs - startUs));
+    player->uiCompositeTickCount++;
+    player->uiCompositeCallbackSumUs += durationUs;
+    updateDiagnosticMax(player->uiCompositeCallbackMaxUs, durationUs);
+    if (durationUs > 16000) player->uiCompositeOver16ms++;
+    appendUiPacingMetrics(player, endUs);
+    return G_SOURCE_CONTINUE;
+}
+
+// JSON-escape a UTF-8 string for embedding in the track JSON we hand the
+// controls webview / Kotlin decoder.
+std::string jsonEscape(const std::string &s) {
+    std::string o;
+    o.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char b[8];
+                    snprintf(b, sizeof(b), "\\u%04x", c);
+                    o += b;
+                } else {
+                    o += static_cast<char>(c);
+                }
+        }
+    }
+    return o;
+}
+
+// Read an mpv string property, trimmed; "" if unset.
+std::string mpvGetStr(mpv_handle *mpv, const std::string &name) {
+    char *v = mpv_get_property_string(mpv, name.c_str());
+    std::string out = v ? v : "";
+    if (v) mpv_free(v);
+    size_t a = out.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    size_t b = out.find_last_not_of(" \t\r\n");
+    return out.substr(a, b - a + 1);
+}
+
+// Build the formatted track list both the controls webview and the Kotlin
+// NativeMpvTrack decoder expect (macOS parity — mirrors tracksJsonForType):
+// [{"index":N,"id":"..","label":"..","language":"..","codec":"..","selected":bool,"forced":bool}]
+// (raw mpv track-list JSON does NOT match: id is an int, no index/label, lang!=language.)
+std::string buildTracksJson(mpv_handle *mpv, const char *wantedType) {
+    if (!mpv) return "[]";
+    int64_t count = mpvGetInt(mpv, "track-list/count");
+    bool isSub = std::string(wantedType) == "sub";
+    bool isAudio = std::string(wantedType) == "audio";
+    std::string out = "[";
+    int logicalIndex = 0;
+    bool first = true;
+    for (int64_t i = 0; i < count; i++) {
+        std::string pfx = "track-list/" + std::to_string(i);
+        if (mpvGetStr(mpv, pfx + "/type") != wantedType) continue;
+        int64_t id = mpvGetInt(mpv, (pfx + "/id").c_str());
+        std::string title = mpvGetStr(mpv, pfx + "/title");
+        std::string lang = mpvGetStr(mpv, pfx + "/lang");
+        std::string codec = mpvGetStr(mpv, pfx + "/codec");
+        // Clean channel-layout name. mpv names unknown layouts "unknownN" (e.g.
+        // "unknown2"); map from the channel count to a friendly name instead.
+        std::string channels;
+        if (isAudio) {
+            std::string rawCh = mpvGetStr(mpv, pfx + "/demux-channels");
+            if (!rawCh.empty() && rawCh.rfind("unknown", 0) != 0) {
+                channels = rawCh == "mono" ? "Mono"
+                         : (rawCh == "stereo" ? "Stereo" : rawCh);
+            } else {
+                int64_t nch = mpvGetInt(mpv, (pfx + "/demux-channel-count").c_str());
+                if (nch == 1) channels = "Mono";
+                else if (nch == 2) channels = "Stereo";
+                else if (nch == 6) channels = "5.1";
+                else if (nch == 8) channels = "7.1";
+                else if (nch > 0) channels = std::to_string(nch) + "ch";
+            }
+        }
+        bool selected = mpvGetFlag(mpv, (pfx + "/selected").c_str());
+        bool forced = mpvGetFlag(mpv, (pfx + "/forced").c_str());
+
+        std::string base = !title.empty() ? title
+                         : (!lang.empty() ? lang
+                         : ((isSub ? "Subtitle " : "Track ") + std::to_string(logicalIndex + 1)));
+        std::string extra;
+        auto appendDetail = [&](const std::string &d) {
+            if (d.empty() || d == "unknown") return;
+            if (base.find(d) != std::string::npos) return;
+            if (!extra.empty()) extra += ", ";
+            extra += d;
+        };
+        if (isAudio) appendDetail(channels);
+        if (!isSub) appendDetail(codec);
+        std::string label = extra.empty() ? base : base + " (" + extra + ")";
+
+        if (!first) out += ",";
+        first = false;
+        out += "{\"index\":" + std::to_string(logicalIndex)
+             + ",\"id\":\"" + std::to_string(id) + "\""
+             + ",\"label\":\"" + jsonEscape(label) + "\""
+             + ",\"language\":\"" + jsonEscape(lang) + "\""
+             + ",\"codec\":\"" + jsonEscape(codec) + "\""
+             + ",\"selected\":" + (selected ? "true" : "false")
+             + ",\"forced\":" + (forced ? "true" : "false")
+             + "}";
+        logicalIndex++;
+    }
+    out += "]";
+    return out;
+}
+
+static void syncLinuxSubtitleTrackOverride(Player *p, bool force);
+
+gboolean pushPlayerUpdate(gpointer data) {
+    auto *player = static_cast<Player *>(data);
+    if (!playerAlive(player)) return G_SOURCE_REMOVE;
+    if (!player->webview || !player->mpv) return G_SOURCE_CONTINUE;
+    // Keep the (redirected, invisible) overlay window topmost so pointer/click
+    // events reach it instead of mpv's video window below. Redirection keeps it
+    // hidden from the screen regardless of stacking; raising only affects input.
+    // Only restack when NOT already topmost: an unconditional XRaiseWindow makes
+    // some servers (mutter's XWayland) emit pointer crossing events every tick,
+    // which the controls page reads as endless cursor activity — chrome never
+    // auto-hides and hover/cursor state thrashes.
+    if (player->gtkWindow) {
+        GdkWindow *ov = gtk_widget_get_window(player->gtkWindow);
+        if (ov) {
+            Display *dpy = GDK_WINDOW_XDISPLAY(ov);
+            Window root0, parent0, *kids = nullptr;
+            unsigned int nkids = 0;
+            bool onTop = false;
+            if (XQueryTree(dpy, player->hostXid, &root0, &parent0, &kids, &nkids) &&
+                kids) {
+                onTop = nkids > 0 && kids[nkids - 1] == player->overlayXid;
+                XFree(kids);
+            }
+            if (!onTop) XRaiseWindow(dpy, player->overlayXid);
+        }
+    }
+    double duration = mpvGetDouble(player->mpv, "duration");
+    double position = mpvGetDouble(player->mpv, "time-pos");
+    double cache = mpvGetDouble(player->mpv, "demuxer-cache-time");
+    double bufferedPosition = std::max((cache > position ? cache : position), 0.0);
+    double volumeLevel = mpvGetDouble(player->mpv, "volume") / 100.0;
+    volumeLevel = std::max(0.0, std::min(kMaxVolumePercent / 100.0, volumeLevel));
+    bool paused = mpvGetFlag(player->mpv, "pause");
+    bool loading = playerLoading(player);
+    syncLinuxSubtitleTrackOverride(player, false);
+    std::string audioTracks = buildTracksJson(player->mpv, "audio");
+    std::string subtitleTracks = buildTracksJson(player->mpv, "sub");
+    char head[224];
+    snprintf(head, sizeof(head),
+             "window.playerUpdate&&window.playerUpdate({duration:%0.3f,position:%0.3f,bufferedPosition:%0.3f,volumeLevel:%0.3f,paused:%s,loading:%s,audioTracks:",
+             duration, position, bufferedPosition, volumeLevel, paused ? "true" : "false", loading ? "true" : "false");
+    std::string js = std::string(head) + audioTracks +
+                     ",subtitleTracks:" + subtitleTracks + "})";
+    if (js == player->lastUpdateJs) return G_SOURCE_CONTINUE;
+    player->lastUpdateJs = js;
+    evalJs(player->webview, js);
+    return G_SOURCE_CONTINUE;
+}
+
+struct WebviewSetup {
+    Player *player;
+    Window hostXid;
+    std::string url;
+};
+
+// ---- Webview warm-up (adoption model) -------------------------------------
+// The warm view is not a throwaway probe (the Windows semantics): the next
+// player ADOPTS it — window, view, and user-content manager — so the controls
+// page is already parsed and rendering when the player opens, and the loading
+// screen composites within ~150ms instead of after a full engine+page load.
+// After adoption a fresh warm view is spawned in the background for the next
+// open. All GTK-thread owned.
+GtkWidget *gWarmupWindow = nullptr;
+WebKitWebView *gWarmupView = nullptr;
+WebKitUserContentManager *gWarmupUcm = nullptr;
+std::string gWarmupUrl;
+std::mutex gWarmupMutex;
+std::condition_variable gWarmupCv;
+bool gWarmupStarted = false;
+bool gWarmupDone = false;
+bool gWarmupSucceeded = false;
+
+void notifyWarmupDone(bool ok) {
+    {
+        std::lock_guard<std::mutex> lock(gWarmupMutex);
+        if (gWarmupDone) return;
+        gWarmupDone = true;
+        gWarmupSucceeded = ok;
+    }
+    gWarmupCv.notify_all();
+}
+
+// One web context shared by every controls webview, with a real HTTP disk
+// cache. The page re-fetches the opening artwork on every player open; with
+// the per-player ephemeral context that meant a network round-trip each time —
+// the gray spinner-and-bar phase of the loading screen. A shared cached
+// context serves it from disk after the first view of a title. The context is
+// intentionally immortal (static ref, never unref'd): the original reason for
+// ephemeral contexts was a disk-backed WebKitWebsiteDataStore whose finalize()
+// races the detached gtk_main thread at process exit (SIGABRT); a context
+// that is never finalized cannot race.
+WebKitWebContext *sharedControlsContext() {
+    static WebKitWebContext *ctx = nullptr;
+    if (!ctx) {
+        gchar *cacheDir = g_build_filename(g_get_user_cache_dir(), "nuvio",
+                                           "webkit-cache", nullptr);
+        gchar *dataDir = g_build_filename(g_get_user_cache_dir(), "nuvio",
+                                          "webkit-data", nullptr);
+        WebKitWebsiteDataManager *dm = webkit_website_data_manager_new(
+            "base-cache-directory", cacheDir,
+            "base-data-directory", dataDir,
+            nullptr);
+        ctx = webkit_web_context_new_with_website_data_manager(dm);
+        g_object_unref(dm);  // ctx holds its own ref
+        g_free(cacheDir);
+        g_free(dataDir);
+    }
+    return ctx;
+}
+
+gboolean warmupOnGtk(gpointer data);  // defined after the player pipeline
+
+// Surface controls-page load progress (debug only) so a blank/erroring page is
+// diagnosable; failures always log via onLoadFailed.
+void onLoadChanged(WebKitWebView * /*wv*/, WebKitLoadEvent event, gpointer data) {
+    const char *name = event == WEBKIT_LOAD_STARTED ? "started"
+                     : event == WEBKIT_LOAD_REDIRECTED ? "redirected"
+                     : event == WEBKIT_LOAD_COMMITTED ? "committed"
+                     : event == WEBKIT_LOAD_FINISHED ? "finished"
+                     : "unknown";
+    NUVIO_LOG("webview load-changed: %s", name);
+    // Belt-and-braces alongside the controlsReady message: retry the pending
+    // controls payload once the page finishes loading (the probe re-defers it
+    // if scripts haven't defined window.playerControls yet).
+    auto *player = static_cast<Player *>(data);
+    if (event == WEBKIT_LOAD_FINISHED && playerAlive(player)) flushControlsJson(player);
+}
+
+gboolean onLoadFailed(WebKitWebView * /*wv*/, WebKitLoadEvent /*event*/,
+                      gchar *uri, GError *error, gpointer /*data*/) {
+    NUVIO_ERR("webview load-FAILED uri=%s error=%s", uri ? uri : "(null)",
+              error ? error->message : "(null)");
+    return FALSE;
+}
+
+// Runs on the GTK thread: build a transparent WebKitGTK window, reparent it
+// as a child of the host AWT/X11 window (over the mpv video), load the
+// controls page, and start the state-push timer.
+gboolean createWebviewOnGtk(gpointer data) {
+    auto *s = static_cast<WebviewSetup *>(data);
+    Player *player = s->player;
+
+    // Fast open->close: dispose() can free the player before this queued call
+    // runs. Its teardown is queued behind us (FIFO), so bailing here leaves
+    // nothing for it to clean up.
+    if (!playerAlive(player)) {
+        delete s;
+        return G_SOURCE_REMOVE;
+    }
+
+    GtkWidget *win;
+    WebKitWebView *wv;
+    bool adopted = false;
+
+    if (gWarmupWindow && gWarmupView && gWarmupUcm) {
+        // Adopt the warm view: the controls page is already parsed (or well
+        // into loading), so the loading screen can composite almost
+        // immediately instead of after a full engine + page cold start. The
+        // warm structure was built with identical window/visual/settings.
+        win = gWarmupWindow;
+        wv = gWarmupView;
+        g_signal_connect(gWarmupUcm, "script-message-received::player",
+                         G_CALLBACK(onPlayerMessage), player);
+        g_signal_connect(gWarmupUcm, "script-message-received::overlayDirty",
+                         G_CALLBACK(onOverlayDirty), player);
+        gWarmupWindow = nullptr;
+        gWarmupView = nullptr;
+        gWarmupUcm = nullptr;
+        adopted = true;
+        NUVIO_LOG("adopted warm webview");
+    } else {
+        win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+        gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+        gtk_widget_set_app_paintable(win, TRUE);
+        GdkScreen *screen = gtk_widget_get_screen(win);
+        GdkVisual *rgba = gdk_screen_get_rgba_visual(screen);
+        if (rgba) gtk_widget_set_visual(win, rgba);
+
+        WebKitUserContentManager *ucm = webkit_user_content_manager_new();
+        webkit_user_content_manager_register_script_message_handler(ucm, "player");
+        webkit_user_content_manager_register_script_message_handler(ucm, "overlayDirty");
+        g_signal_connect(ucm, "script-message-received::player",
+                         G_CALLBACK(onPlayerMessage), player);
+        g_signal_connect(ucm, "script-message-received::overlayDirty",
+                         G_CALLBACK(onOverlayDirty), player);
+
+        // WebKit's DMABUF renderer yields controls snapshots with degraded alpha —
+        // the semi-transparent chrome scrim reads back near-opaque (NVIDIA: stale or
+        // fully opaque via GBM failures; Mesa: no fully-transparent pixels at all),
+        // which mpv then blends as a dark wall over the video. The software path
+        // snapshots with correct alpha everywhere, and the controls page is cheap to
+        // render, so disable DMABUF before WebKit's processes spawn. overwrite=0
+        // keeps an explicit user setting authoritative.
+        setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
+        // The persistent cached context (sharedControlsContext) brings WebKit's
+        // accelerated compositing up on some stacks (observed on virtio/GNOME)
+        // where the DMABUF opt-out alone no longer guarantees alpha-correct
+        // snapshots — same dark-wall-over-video failure as above. Force the
+        // full software path; the controls page is cheap to render.
+        setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
+
+        // Shared immortal cached context — see sharedControlsContext() for why
+        // this replaced the per-player ephemeral context (artwork re-fetch on
+        // every open) and how it avoids the exit-time finalize SIGABRT.
+        wv = WEBKIT_WEB_VIEW(g_object_new(
+            WEBKIT_TYPE_WEB_VIEW,
+            "web-context", sharedControlsContext(),
+            "user-content-manager", ucm,
+            nullptr));
+        GdkRGBA transparent = {0.0, 0.0, 0.0, 0.0};
+        webkit_web_view_set_background_color(wv, &transparent);
+
+        // The controls page is loaded from file:// and its JS pulls sibling assets
+        // (js/css/fonts) plus talks to native; without file-access + console piping a
+        // JS failure is silent. Mirror the capabilities the macOS/Windows webviews grant.
+        WebKitSettings *settings = webkit_web_view_get_settings(wv);
+        webkit_settings_set_enable_write_console_messages_to_stdout(settings, TRUE);
+        webkit_settings_set_allow_file_access_from_file_urls(settings, TRUE);
+        webkit_settings_set_allow_universal_access_from_file_urls(settings, TRUE);
+        webkit_settings_set_enable_developer_extras(settings, TRUE);
+        webkit_settings_set_javascript_can_access_clipboard(settings, TRUE);
+    }
+
+    g_signal_connect(wv, "load-changed", G_CALLBACK(onLoadChanged), player);
+    g_signal_connect(wv, "load-failed", G_CALLBACK(onLoadFailed), nullptr);
+    // A web-process death (crash, OOM kill) silently blanks the page: pending
+    // snapshot requests never complete (the watchdog would fire forever) and the
+    // controls never come back. Reload the page and drop the dead process's
+    // in-flight snapshot; the buffered controls payload is re-delivered on
+    // LOAD_FINISHED / controlsReady, restoring theme + metadata.
+    g_signal_connect(wv, "web-process-terminated",
+                     G_CALLBACK(+[](WebKitWebView *view,
+                                    WebKitWebProcessTerminationReason reason,
+                                    gpointer data) {
+                         auto *p = static_cast<Player *>(data);
+                         NUVIO_ERR("controls web process terminated (reason=%d); reloading",
+                                   (int)reason);
+                         if (!playerAlive(p)) return;
+                         p->snapGen++;
+                         if (p->snapCancel) {
+                             g_cancellable_cancel(p->snapCancel);
+                             g_object_unref(p->snapCancel);
+                             p->snapCancel = nullptr;
+                         }
+                         p->snapInFlight = false;
+                         p->snapWaitTicks = 0;
+                         p->snapCooldownTicks = 0;
+                         p->snapResets = 0;
+                         webkit_web_view_reload(view);
+                     }),
+                     player);
+    // Suppress WebKit's own right-click context menu over the controls page
+    // (the macOS/Windows player webviews never show one).
+    g_signal_connect(wv, "context-menu",
+                     G_CALLBACK(+[](WebKitWebView *, WebKitContextMenu *,
+                                    GdkEvent *, WebKitHitTestResult *,
+                                    gpointer) -> gboolean { return TRUE; }),
+                     nullptr);
+
+    // Mouse thumb buttons never reach the controls page on Linux. X11 delivers
+    // them as buttons 8 and 9, but the DOM numbers them 3 and 4, and WebKitGTK
+    // does not translate between the two -- so the page's back/forward seek
+    // handler (which is shared with Windows, where WebView2 does translate)
+    // never fires here. Nothing reports it: the buttons are simply dead.
+    // Emit the same events the page would have sent, so both platforms end up
+    // in the same Kotlin handler.
+    g_signal_connect(wv, "button-press-event",
+                     G_CALLBACK(+[](GtkWidget *, GdkEventButton *ev,
+                                    gpointer data) -> gboolean {
+                         auto *p = static_cast<Player *>(data);
+                         if (!playerAlive(p)) return FALSE;
+                         const char *action = ev->button == 8   ? "seekBack"
+                                              : ev->button == 9 ? "seekForward"
+                                                                : nullptr;
+                         if (!action) return FALSE;
+                         // Consume it either way: letting a half-handled thumb
+                         // button fall through to WebKit gains nothing.
+                         if (!p->eventSink || !p->eventMethod) return TRUE;
+                         JNIEnv *env = attachGtkThread();
+                         if (env) {
+                             jstring jtype = env->NewStringUTF(action);
+                             env->CallVoidMethod(p->eventSink, p->eventMethod,
+                                                 jtype, (jdouble)0.0);
+                             env->DeleteLocalRef(jtype);
+                         }
+                         NUVIO_LOG("thumb button %u -> %s", ev->button, action);
+                         return TRUE;
+                     }),
+                     player);
+
+    {
+        // Keep the input window full-size, but allocate only one device pixel per
+        // logical layout pixel to WebKit. Layout zoom preserves the original CSS
+        // viewport after mpv stretches the bitmap back to the host dimensions.
+        if (adopted) {
+            g_object_ref(wv);
+            gtk_container_remove(GTK_CONTAINER(win), GTK_WIDGET(wv));
+        }
+        GtkWidget *input = gtk_event_box_new();
+        GtkWidget *fixed = gtk_fixed_new();
+        gtk_event_box_set_above_child(GTK_EVENT_BOX(input), TRUE);
+        gtk_widget_add_events(input, GDK_POINTER_MOTION_MASK | GDK_BUTTON_PRESS_MASK |
+            GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK |
+            GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+        gtk_container_add(GTK_CONTAINER(win), input);
+        gtk_container_add(GTK_CONTAINER(input), fixed);
+        gtk_fixed_put(GTK_FIXED(fixed), GTK_WIDGET(wv), 0, 0);
+        if (adopted) g_object_unref(wv);
+        g_signal_connect(fixed, "size-allocate", G_CALLBACK((+[](GtkWidget *, GtkAllocation *a, gpointer data) {
+            auto *view = GTK_WIDGET(data);
+            const int scale = std::max(1, gtk_widget_get_scale_factor(view));
+            const double zoom = 1.0 / scale;
+            if (webkit_web_view_get_zoom_level(WEBKIT_WEB_VIEW(view)) != zoom)
+                webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(view), zoom);
+            GtkAllocation small = {0, 0, std::max(1, a->width / scale), std::max(1, a->height / scale)};
+            int oldW, oldH;
+            gtk_widget_get_size_request(view, &oldW, &oldH);
+            if (oldW != small.width || oldH != small.height)
+                gtk_widget_set_size_request(view, small.width, small.height);
+            gtk_widget_size_allocate(view, &small);
+        })), wv);
+        g_signal_connect(input, "event", G_CALLBACK((+[](GtkWidget *box, GdkEvent *event, gpointer data) -> gboolean {
+            auto *view = GTK_WIDGET(data);
+            double x, y;
+            if (!gdk_event_get_coords(event, &x, &y)) return FALSE;
+            GdkWindow *target = gtk_widget_get_window(view);
+            if (!target) return TRUE;
+            const double sx = double(gtk_widget_get_allocated_width(view)) / std::max(1, gtk_widget_get_allocated_width(box));
+            const double sy = double(gtk_widget_get_allocated_height(view)) / std::max(1, gtk_widget_get_allocated_height(box));
+            GdkEvent *copy = gdk_event_copy(event);
+            if (copy->any.window) g_object_unref(copy->any.window);
+            copy->any.window = GDK_WINDOW(g_object_ref(target));
+            switch (copy->type) {
+                case GDK_MOTION_NOTIFY: copy->motion.x = x*sx; copy->motion.y = y*sy; break;
+                case GDK_BUTTON_PRESS: case GDK_2BUTTON_PRESS: case GDK_3BUTTON_PRESS:
+                case GDK_BUTTON_RELEASE: copy->button.x = x*sx; copy->button.y = y*sy; break;
+                case GDK_SCROLL: copy->scroll.x = x*sx; copy->scroll.y = y*sy; break;
+                case GDK_ENTER_NOTIFY: case GDK_LEAVE_NOTIFY:
+                    copy->crossing.x = x*sx; copy->crossing.y = y*sy; break;
+                default: gdk_event_free(copy); return FALSE;
+            }
+            gtk_widget_event(view, copy);
+            gdk_event_free(copy);
+            return TRUE;
+        })), wv);
+    }
+
+    // Make sure the overlay actually asks the X server for pointer/keyboard
+    // events; without an explicit mask WebKit gets no DOM pointer events once the
+    // window is a child of a foreign (AWT) parent.
+    gtk_widget_add_events(win,
+                          GDK_POINTER_MOTION_MASK | GDK_BUTTON_PRESS_MASK |
+                          GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK |
+                          GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK |
+                          GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK |
+                          GDK_FOCUS_CHANGE_MASK);
+    gtk_widget_realize(win);
+    GdkWindow *gdkWin = gtk_widget_get_window(win);
+    Display *dpy = GDK_WINDOW_XDISPLAY(gdkWin);
+    Window gtkXid = GDK_WINDOW_XID(gdkWin);
+
+    // Opt the overlay out of X frame sync before its first frame. GDK still
+    // treats it as a toplevel (the foreign host parent keeps that type), so on
+    // a compositor advertising _NET_WM_FRAME_DRAWN (mutter) it freezes the
+    // frame clock after every frame until the WM acks it — and the WM never
+    // manages this embedded window, so the first frame is the last. Since
+    // WebKitGTK 2.54 page rendering is paced by that clock: CSS transitions
+    // freeze mid-flight (the loading screen's fade-out stuck over the chrome,
+    // track panels never opening), rAF stops, and pointermove is never
+    // dispatched, so moving the mouse neither reveals the chrome nor the
+    // cursor. This is the case gdk_x11_window_set_frame_sync_enabled exists
+    // for (windows not directly managed by the WM). Must precede the first
+    // paint: it does not thaw an already-frozen clock.
+    gdk_x11_window_set_frame_sync_enabled(gdkWin, FALSE);
+
+    // size to the host window (X device pixels -> GDK logical pixels, so the
+    // overlay comes up at the host's size on a HiDPI output instead of
+    // scale-times too large; see the resize in compositeOverlay)
+    XWindowAttributes attrs;
+    if (XGetWindowAttributes(dpy, s->hostXid, &attrs)) {
+        int initScale = gdk_window_get_scale_factor(gdkWin);
+        if (initScale < 1) initScale = 1;
+        gtk_window_resize(GTK_WINDOW(win), attrs.width / initScale, attrs.height / initScale);
+    }
+
+    // Reparent THROUGH GDK (not raw XReparentWindow): GDK must know the window is
+    // now a child of the host, otherwise it never dispatches pointer events to it
+    // and the controls page receives no mousemove -> chrome never shows.
+    GdkDisplay *gdkDisplay = gdk_window_get_display(gdkWin);
+    GdkWindow *hostGdk = gdk_x11_window_foreign_new_for_display(gdkDisplay, s->hostXid);
+    if (hostGdk) {
+        gdk_window_reparent(gdkWin, hostGdk, 0, 0);
+    } else {
+        NUVIO_ERR("foreign host GdkWindow wrap failed; falling back to XReparentWindow");
+        XReparentWindow(dpy, gtkXid, s->hostXid, 0, 0);
+    }
+    gtk_widget_show_all(win);
+    if (steamFrameDiagnosticsEnabled())
+        player->frameTickCallback = gtk_widget_add_tick_callback(win, compositorFrameTick, player, nullptr);
+    gdk_window_raise(gdkWin);
+
+    // FEASIBILITY TEST: redirect the overlay window offscreen via the Composite
+    // extension. If this hides it from the screen (revealing the video below)
+    // while it keeps rendering + receiving input, we can read its pixmap and
+    // blend it over the video via mpv overlay-add (no window-stacking blend).
+    int compEventBase = 0, compErrorBase = 0;
+    if (XCompositeQueryExtension(dpy, &compEventBase, &compErrorBase)) {
+        int major = 0, minor = 0;
+        XCompositeQueryVersion(dpy, &major, &minor);
+        XCompositeRedirectWindow(dpy, gtkXid, CompositeRedirectManual);
+        player->overlayXid = gtkXid;
+        NUVIO_LOG("XComposite %d.%d present; redirected overlay 0x%lx (manual)",
+                  major, minor, gtkXid);
+    } else {
+        NUVIO_ERR("XComposite NOT available");
+    }
+    // Motion events are compressed by default: GDK defers them to the frame
+    // clock's flush phase. mutter implements X frame-sync, and this redirected
+    // window is never presented, so that flush (almost) never runs — motion
+    // events pile up undelivered and the page never sees pointer movement
+    // (buttons/crossings are not compressed, which is why clicks still worked).
+    // KWin has no frame-sync, so the clock free-runs and KDE never showed this.
+    gdk_window_set_event_compression(gdkWin, FALSE);
+    {
+        GdkWindow *wvWin = gtk_widget_get_window(GTK_WIDGET(wv));
+        if (wvWin && wvWin != gdkWin) gdk_window_set_event_compression(wvWin, FALSE);
+    }
+
+    // Give the overlay window a real cursor: it defines none of its own, and on
+    // some WMs (mutter) the pointer goes blank over it instead of inheriting.
+    // Keep a blank one alongside so chrome-hide can hide the cursor natively
+    // (the page's CSS cursor:none never propagates through this window).
+    {
+        GdkDisplay *gdpy = gtk_widget_get_display(win);
+        player->cursorVisible = gdk_cursor_new_from_name(gdpy, "default");
+        player->cursorHidden = gdk_cursor_new_from_name(gdpy, "none");
+        if (!player->cursorHidden)
+            player->cursorHidden = gdk_cursor_new_for_display(gdpy, GDK_BLANK_CURSOR);
+        if (player->cursorVisible && gdkWin)
+            gdk_window_set_cursor(gdkWin, player->cursorVisible);
+    }
+    XFlush(dpy);
+
+    // Adopted views are already loading (or loaded); a reload here would throw
+    // away exactly the head start adoption exists for.
+    if (!adopted) webkit_web_view_load_uri(wv, s->url.c_str());
+
+    player->gtkWindow = win;
+    player->webview = wv;
+    player->hostXid = s->hostXid;
+    g_signal_connect(win, "destroy", G_CALLBACK(onOverlayDestroyed), player);
+    player->updateTimer = g_timeout_add(200, pushPlayerUpdate, player);
+    player->compositeTimer = g_timeout_add(33, compositeTick, player);  // ~30fps when active
+
+    // Grab the keyboard for the page from the start (macOS grabs first-responder
+    // at creation, Windows MoveFocus()es on controller setup) — the page's own
+    // keydown handler is the only keyboard path, there is no Kotlin fallback.
+    // No-op if another app has focus (e.g. an auto-next while the user is in
+    // a game); see focusOverlay.
+    focusOverlay(player);
+
+    // Adoption consumed the warm view — spawn the next one in the background
+    // so the following player open is warm too.
+    if (adopted && !gWarmupUrl.empty()) {
+        warmupOnGtk(new std::string(gWarmupUrl));
+    }
+
+    NUVIO_LOG("webview created + reparented into host 0x%lx", s->hostXid);
+    delete s;
+    return G_SOURCE_REMOVE;
+}
+
+struct ControlsUpdate {
+    Player *player;
+    std::string json;
+};
+
+// Parse a boolean field from the (trusted, locally-built) state JSON; fallback
+// when the key is absent.
+bool jsonFlag(const std::string &json, const char *key, bool fallback) {
+    std::string needle = std::string("\"") + key + "\":";
+    size_t k = json.find(needle);
+    if (k == std::string::npos) return fallback;
+    const char *v = json.c_str() + k + needle.size();
+    while (*v == ' ') ++v;
+    return *v == 't';
+}
+
+// native -> JS: push a fresh controls state (identical call to WKWebView).
+// Buffered on the Player and delivered via the probing flush so a payload that
+// arrives before the page loads is retried instead of lost.
+gboolean applyControlsOnGtk(gpointer data) {
+    auto *u = static_cast<ControlsUpdate *>(data);
+    if (playerAlive(u->player)) {
+        // Chrome visibility travels authoritatively in this state JSON. The
+        // page's hideChrome message only covers its own idle-timer hides —
+        // fullscreen hides are decided on the Kotlin side and arrive here as a
+        // controlsVisible=false push, so mirror the cursor from the state too.
+        size_t k = u->json.find("\"controlsVisible\":");
+        if (k != std::string::npos) {
+            const char *v = u->json.c_str() + k + strlen("\"controlsVisible\":");
+            while (*v == ' ') ++v;
+            bool visible = *v == 't';
+            setOverlayCursorHidden(u->player, !visible);
+            // Drive the composite gate from the same authoritative flag, in both
+            // directions. Without this: (a) a Kotlin-initiated show (keyboard
+            // command — the webview never holds keyboard focus on Linux) renders
+            // chrome the page never announces via a message, so it was drawn but
+            // never composited (invisible, and waving the mouse can't fix it —
+            // the page already believes the chrome is up and sends nothing);
+            // (b) a click-hide (toggleChrome) reaches onPlayerMessage as a
+            // non-hideChrome message, so overlayActive stayed true and the
+            // full-rate snapshot loop kept compositing fully-transparent frames
+            // over playing video for the rest of the session.
+            if (visible) {
+                u->player->overlayActive = true;
+                u->player->fadeTicks = 0;
+            } else if (u->player->overlayActive) {
+                u->player->overlayActive = false;
+                u->player->fadeTicks = 18;  // render the fade-out, like hideChrome
+            }
+        }
+        // Skip-intro prompt and next-episode card show over playing video with
+        // the chrome hidden (macOS/Windows get this for free from their
+        // always-visible webviews); mirror their visibility so the composite
+        // gate keeps them on screen. Dismissed skip prompts render nothing —
+        // don't hold the gate open for the rest of the interval.
+        u->player->skipPromptShown = jsonFlag(u->json, "skipPromptVisible", false) &&
+                                     !jsonFlag(u->json, "skipPromptDismissed", false);
+        u->player->nextEpisodeShown = jsonFlag(u->json, "nextEpisodeVisible", false);
+        bool openingShown = jsonFlag(u->json, "showOpeningOverlay", false) &&
+                            jsonFlag(u->json, "isLoading", false);
+        if (u->player->openingShown && !openingShown)
+            u->player->fadeTicks = std::max(u->player->fadeTicks, 18);
+        u->player->openingShown = openingShown;
+        u->player->pendingControlsJson = std::move(u->json);
+        flushControlsJson(u->player);
+    }
+    delete u;
+    return G_SOURCE_REMOVE;
+}
+
+// Tear the webview down on the GTK thread (owns all GTK/WebKit state).
+gboolean destroyWebviewOnGtk(gpointer data) {
+    auto *player = static_cast<Player *>(data);
+    // The ticks self-remove once dispose() un-registers the player (they see
+    // !playerAlive and return G_SOURCE_REMOVE), so by the time this teardown
+    // runs the stored ID may already be dead — removing it again is the GLib
+    // "Source ID not found" CRITICAL. Only remove sources GLib still tracks.
+    auto removeSource = [](guint id) {
+        GSource *src = g_main_context_find_source_by_id(nullptr, id);
+        if (src && !g_source_is_destroyed(src)) g_source_remove(id);
+    };
+    if (player->updateTimer) {
+        removeSource(player->updateTimer);
+        player->updateTimer = 0;
+    }
+    if (player->compositeTimer) {
+        removeSource(player->compositeTimer);
+        player->compositeTimer = 0;
+    }
+    player->snapGen++;  // drop any in-flight snapshot callback
+    if (player->snapCancel) {
+        g_cancellable_cancel(player->snapCancel);
+        g_object_unref(player->snapCancel);
+        player->snapCancel = nullptr;
+    }
+    if (player->gtkWindow) {
+        // Hand the keyboard back before the overlay dies — but only if we still
+        // hold it (the user may have alt-tabbed elsewhere; stealing focus on
+        // close would be hostile). Falls back to the host window when the saved
+        // owner is gone; RevertToParent covers the rest.
+        GdkWindow *gw = gtk_widget_get_window(player->gtkWindow);
+        if (gw && player->overlayXid) {
+            Display *dpy = GDK_WINDOW_XDISPLAY(gw);
+            Window cur = 0;
+            int revert = 0;
+            XGetInputFocus(dpy, &cur, &revert);
+            if (cur == player->overlayXid) {
+                GdkDisplay *gdpy = gdk_window_get_display(gw);
+                Window target = player->savedFocusXid ? player->savedFocusXid
+                                                      : player->hostXid;
+                gdk_x11_display_error_trap_push(gdpy);
+                XSetInputFocus(dpy, target, RevertToParent, CurrentTime);
+                XFlush(dpy);
+                if (gdk_x11_display_error_trap_pop(gdpy) && target != player->hostXid) {
+                    gdk_x11_display_error_trap_push(gdpy);
+                    XSetInputFocus(dpy, player->hostXid, RevertToParent, CurrentTime);
+                    XFlush(dpy);
+                    gdk_x11_display_error_trap_pop_ignored(gdpy);
+                }
+                NUVIO_LOG("input focus restored to 0x%lx", target);
+            }
+        }
+        player->savedFocusXid = 0;
+        // WebKit's dispose resets the tooltip (WebPageProxy::close ->
+        // resetState -> setToolTip("")), and GTK answers that with a
+        // pointer-position query — gtk_tooltip_trigger_tooltip_query ->
+        // gdk_device_get_window_at_position -> XIQueryPointer — which walks the
+        // very X tree this destroy is dismantling. The reply comes back
+        // BadWindow, and GDK escalates an untrapped X error to a fatal g_log,
+        // i.e. G_BREAKPOINT: the process dies on int3 with no Java stack. Seen
+        // at every episode boundary, where the next-episode swap disposes the
+        // player. Trap the destroy the same way the focus handover above does.
+        GdkDisplay *destroyDisplay = gtk_widget_get_display(player->gtkWindow);
+        gdk_x11_display_error_trap_push(destroyDisplay);
+        gtk_widget_destroy(player->gtkWindow);
+        gdk_x11_display_error_trap_pop_ignored(destroyDisplay);
+        player->gtkWindow = nullptr;
+        player->webview = nullptr;
+        player->overlayXid = 0;
+    }
+    // Outside the gtkWindow block: when the toplevel died externally (see
+    // onOverlayDestroyed) the block above is skipped, but the snapshot
+    // surfaces still need freeing.
+    releaseSnapshots(player);
+    if (player->cursorVisible) {
+        g_object_unref(player->cursorVisible);
+        player->cursorVisible = nullptr;
+    }
+    if (player->cursorHidden) {
+        g_object_unref(player->cursorHidden);
+        player->cursorHidden = nullptr;
+    }
+    return G_SOURCE_REMOVE;
+}
+
+// ---- Webview warm-up (Windows warmupWebView2 parity) ----------------------
+// The first WebKitGTK view pays the whole engine cold start — mapping and
+// relocating the WebKit libraries, spawning web/network processes, fontconfig
+// caches, parsing the controls page. Same shape as the Windows warm-up: a
+// hidden throwaway view loads the controls page once at app start and is kept
+// alive until shutdown; it is never handed to a player.
+gboolean warmupOnGtk(gpointer data) {
+    auto *url = static_cast<std::string *>(data);
+    // The warm-up spawns WebKit's processes first — the DMABUF and compositing
+    // opt-outs must already be in place (see createWebviewOnGtk for why).
+    setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
+    setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
+    // Built exactly like the player overlay window (createWebviewOnGtk), never
+    // shown: WebKit loads and lays the page out unmapped, and adoption picks
+    // the whole structure up mid-flight.
+    GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+    gtk_widget_set_app_paintable(win, TRUE);
+    GdkScreen *screen = gtk_widget_get_screen(win);
+    GdkVisual *rgba = gdk_screen_get_rgba_visual(screen);
+    if (rgba) gtk_widget_set_visual(win, rgba);
+
+    WebKitUserContentManager *ucm = webkit_user_content_manager_new();
+    webkit_user_content_manager_register_script_message_handler(ucm, "player");
+    webkit_user_content_manager_register_script_message_handler(ucm, "overlayDirty");
+    // controlsReady = page scripts executed end to end (same readiness signal
+    // the Windows warm-up waits for). One-shot latched; harmless after
+    // adoption when the player's own handler is connected alongside.
+    g_signal_connect(ucm, "script-message-received::player",
+                     G_CALLBACK(+[](WebKitUserContentManager *,
+                                    WebKitJavascriptResult *js, gpointer) {
+                         JSCValue *msg = webkit_javascript_result_get_js_value(js);
+                         if (!msg || !jsc_value_is_object(msg)) return;
+                         JSCValue *typeV = jsc_value_object_get_property(msg, "type");
+                         char *type = typeV ? jsc_value_to_string(typeV) : nullptr;
+                         if (type && strcmp(type, "controlsReady") == 0) {
+                             notifyWarmupDone(true);
+                         }
+                         if (type) g_free(type);
+                         if (typeV) g_object_unref(typeV);
+                     }),
+                     nullptr);
+    WebKitWebView *wv = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
+                                                     "web-context", sharedControlsContext(),
+                                                     "user-content-manager", ucm,
+                                                     nullptr));
+    GdkRGBA transparent = {0.0, 0.0, 0.0, 0.0};
+    webkit_web_view_set_background_color(wv, &transparent);
+    // Full player-parity settings — this view becomes the player's overlay.
+    WebKitSettings *settings = webkit_web_view_get_settings(wv);
+    webkit_settings_set_enable_write_console_messages_to_stdout(settings, TRUE);
+    webkit_settings_set_allow_file_access_from_file_urls(settings, TRUE);
+    webkit_settings_set_allow_universal_access_from_file_urls(settings, TRUE);
+    webkit_settings_set_enable_developer_extras(settings, TRUE);
+    webkit_settings_set_javascript_can_access_clipboard(settings, TRUE);
+    g_signal_connect(wv, "load-failed",
+                     G_CALLBACK(+[](WebKitWebView *, WebKitLoadEvent, gchar *,
+                                    GError *, gpointer) -> gboolean {
+                         notifyWarmupDone(false);
+                         return FALSE;
+                     }),
+                     nullptr);
+    g_signal_connect(wv, "load-changed",
+                     G_CALLBACK(+[](WebKitWebView *, WebKitLoadEvent event, gpointer) {
+                         if (event == WEBKIT_LOAD_FINISHED) notifyWarmupDone(true);
+                     }),
+                     nullptr);
+    gtk_container_add(GTK_CONTAINER(win), GTK_WIDGET(wv));
+    webkit_web_view_load_uri(wv, url->c_str());
+    gWarmupWindow = win;
+    gWarmupView = wv;
+    gWarmupUcm = ucm;
+    gWarmupUrl = *url;
+    NUVIO_LOG("warm webview spawned (unmapped, loading %s)", url->c_str());
+    delete url;
+    return G_SOURCE_REMOVE;
+}
+
+std::string redactDiagnosticText(const std::string &input) {
+    std::string output;
+    output.reserve(input.size());
+    for (size_t i = 0; i < input.size();) {
+        const size_t scheme = input.find("://", i);
+        if (scheme == std::string::npos) {
+            output.append(input, i, std::string::npos);
+            break;
+        }
+        size_t begin = scheme;
+        while (begin > i && !std::isspace(static_cast<unsigned char>(input[begin - 1])) &&
+               input[begin - 1] != '"' && input[begin - 1] != '\'') {
+            --begin;
+        }
+        output.append(input, i, begin - i);
+        output += "<redacted-url>";
+        size_t end = scheme + 3;
+        while (end < input.size() && !std::isspace(static_cast<unsigned char>(input[end])) &&
+               input[end] != '"' && input[end] != '\'') {
+            ++end;
+        }
+        i = end;
+    }
+    std::string lower = output;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (lower.find("authorization:") != std::string::npos ||
+        lower.find("cookie:") != std::string::npos ||
+        lower.find("set-cookie:") != std::string::npos) {
+        return "[redacted sensitive header]";
+    }
+    return output;
+}
+
+void appendHardwareDiagnosticLine(const char *level, const std::string &prefix, const std::string &text) {
+    static std::mutex diagnosticWriteMutex;
+    std::lock_guard<std::mutex> diagnosticLock(diagnosticWriteMutex);
+    const char *dataDir = g_get_user_data_dir();
+    if (!dataDir || !*dataDir) return;
+    const std::filesystem::path dir = std::filesystem::path(dataDir) / "nuvio";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return;
+
+    std::ofstream out(dir / "steamframe-hwdec.log", std::ios::app);
+    if (!out) return;
+    out << "[" << (g_get_monotonic_time() / 1000) << "ms] "
+        << "[" << (level ? level : "unknown") << "] "
+        << (prefix.empty() ? "" : "[" + prefix + "] ")
+        << redactDiagnosticText(text) << '\n';
+}
+
+void appendHardwareDiagnostic(const mpv_event_log_message *msg) {
+    if (!msg || !msg->text || msg->log_level > MPV_LOG_LEVEL_V) return;
+    std::string prefix = msg->prefix ? msg->prefix : "";
+    std::string text = msg->text;
+    std::string lower = prefix + " " + text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (lower.find("hwdec") == std::string::npos &&
+        lower.find("v4l2") == std::string::npos &&
+        lower.find("decoder") == std::string::npos &&
+        lower.find("video chain") == std::string::npos &&
+        lower.find("video output") == std::string::npos &&
+        lower.find("vo:") == std::string::npos &&
+        lower.find("vo/") == std::string::npos &&
+        lower.find("gpu") == std::string::npos &&
+        lower.find("egl") == std::string::npos &&
+        lower.find("opengl") == std::string::npos &&
+        lower.find("renderer") == std::string::npos &&
+        lower.find("display") == std::string::npos &&
+        lower.find("frame") == std::string::npos &&
+        lower.find("drop") == std::string::npos &&
+        lower.find("cache") == std::string::npos &&
+        lower.find("avsync") == std::string::npos &&
+        lower.find("ffmpeg/video") == std::string::npos &&
+        msg->log_level > MPV_LOG_LEVEL_WARN) {
+        return;
+    }
+
+    appendHardwareDiagnosticLine(msg->level, prefix, text);
+}
+
+std::string diagnosticProperty(mpv_handle *mpv, const char *name) {
+    char *value = nullptr;
+    if (mpv_get_property(mpv, name, MPV_FORMAT_STRING, &value) < 0 || !value) {
+        return "n/a";
+    }
+    std::string result = value;
+    mpv_free(value);
+    return result;
+}
+
+std::string readDiagnosticLine(const std::filesystem::path &path) {
+    std::ifstream input(path);
+    std::string line;
+    if (!std::getline(input, line)) return "n/a";
+    std::replace(line.begin(), line.end(), static_cast<char>(9), ' ');
+    std::replace(line.begin(), line.end(), static_cast<char>(13), ' ');
+    return line;
+}
+
+std::string readDiagnosticValue(const std::filesystem::path &path, const std::string &key) {
+    std::ifstream input(path);
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.rfind(key, 0) == 0) {
+            const size_t valueStart = line.find_first_not_of(" \\t", key.size());
+            return valueStart == std::string::npos ? "n/a" : line.substr(valueStart);
+        }
+    }
+    return "n/a";
+}
+
+std::string cpuFrequencyDiagnostics() {
+    const std::filesystem::path cpuRoot("/sys/devices/system/cpu");
+    std::error_code ec;
+    long long minKHz = std::numeric_limits<long long>::max();
+    long long maxKHz = 0;
+    for (std::filesystem::directory_iterator it(cpuRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.rfind("cpu", 0) != 0 || name.size() <= 3) continue;
+        if (!std::all_of(name.begin() + 3, name.end(), [](unsigned char ch) { return std::isdigit(ch); })) continue;
+        const std::string value = readDiagnosticLine(it->path() / "cpufreq/scaling_cur_freq");
+        if (value == "n/a") continue;
+        try {
+            const long long khz = std::stoll(value);
+            minKHz = std::min(minKHz, khz);
+            maxKHz = std::max(maxKHz, khz);
+        } catch (...) {
+        }
+    }
+    if (maxKHz == 0) return "n/a";
+    return std::to_string(minKHz) + "-" + std::to_string(maxKHz);
+}
+
+std::string thermalDiagnostics() {
+    const std::filesystem::path thermalRoot("/sys/class/thermal");
+    std::error_code ec;
+    double hottestC = -1000.0;
+    std::string hottestZone = "n/a";
+    for (std::filesystem::directory_iterator it(thermalRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.rfind("thermal_zone", 0) != 0) continue;
+        const std::string raw = readDiagnosticLine(it->path() / "temp");
+        if (raw == "n/a") continue;
+        try {
+            double value = std::stod(raw);
+            if (value > 1000.0) value /= 1000.0;
+            if (value > hottestC) {
+                hottestC = value;
+                hottestZone = readDiagnosticLine(it->path() / "type");
+            }
+        } catch (...) {
+        }
+    }
+    if (hottestC < -100.0) return "n/a";
+    return std::to_string(hottestC) + " zone=" + hottestZone;
+}
+
+std::string gpuCounterPercent(const std::string &source,
+                             const std::string &busyText,
+                             const std::string &totalText) {
+    try {
+        const uint64_t busy = std::stoull(busyText);
+        const uint64_t total = std::stoull(totalText);
+        static std::mutex sampleMutex;
+        static std::string previousSource;
+        static uint64_t previousBusy = 0;
+        static uint64_t previousTotal = 0;
+        std::lock_guard<std::mutex> lock(sampleMutex);
+        std::string result = "warming";
+        if (source == previousSource && total > previousTotal && busy >= previousBusy) {
+            const uint64_t busyDelta = busy - previousBusy;
+            const uint64_t totalDelta = total - previousTotal;
+            if (totalDelta > 0) {
+                const double percent = std::min(100.0,
+                    static_cast<double>(busyDelta) * 100.0 / static_cast<double>(totalDelta));
+                result = std::to_string(percent);
+            }
+        }
+        previousSource = source;
+        previousBusy = busy;
+        previousTotal = total;
+        return result;
+    } catch (...) {
+        return "n/a";
+    }
+}
+
+bool parseDiagnosticCounterPair(const std::string &text, std::string &first, std::string &second) {
+    std::istringstream input(text);
+    std::string extra;
+    return static_cast<bool>(input >> first >> second) && !(input >> extra);
+}
+
+std::string gpuDiagnostics() {
+    std::string busyPercent = "n/a";
+    std::string busySource = "unavailable";
+    std::string loadRaw = "n/a";
+    std::string frequency = readDiagnosticLine("/sys/class/kgsl/kgsl-3d0/gpuclk");
+
+    const std::string kgslBusy = readDiagnosticLine("/sys/class/kgsl/kgsl-3d0/gpubusy");
+    std::string firstCounter, secondCounter;
+    if (kgslBusy != "n/a" && parseDiagnosticCounterPair(kgslBusy, firstCounter, secondCounter)) {
+        busyPercent = gpuCounterPercent("kgsl-gpubusy", firstCounter, secondCounter);
+        busySource = "kgsl-gpubusy-counters";
+    } else if (kgslBusy != "n/a") {
+        loadRaw = kgslBusy;
+        busySource = "kgsl-gpubusy-raw";
+    }
+
+    const std::filesystem::path drmRoot("/sys/class/drm");
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(drmRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.rfind("card", 0) != 0 ||
+            !std::all_of(name.begin() + 4, name.end(),
+                         [](unsigned char ch) { return std::isdigit(ch); })) continue;
+        const std::filesystem::path device = it->path() / "device";
+        for (const char *attribute : {"gpu_busy_percent", "busy_percent", "gpu_busy"}) {
+            const std::string value = readDiagnosticLine(device / attribute);
+            if (value != "n/a") {
+                busyPercent = value;
+                busySource = "drm-card-" + std::string(attribute);
+                break;
+            }
+        }
+        if (frequency == "n/a") frequency = readDiagnosticLine(device / "cur_freq");
+        if (busySource.rfind("drm-card-", 0) == 0) break;
+    }
+
+    const std::filesystem::path devfreqRoot("/sys/class/devfreq");
+    ec.clear();
+    for (std::filesystem::directory_iterator it(devfreqRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        std::string name = it->path().filename().string();
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        if (name.find("gpu") == std::string::npos && name.find("kgsl") == std::string::npos &&
+            name.find("adreno") == std::string::npos && name.find("3d") == std::string::npos) continue;
+
+        if (frequency == "n/a") frequency = readDiagnosticLine(it->path() / "cur_freq");
+        if (busyPercent == "n/a") {
+            const std::string load = readDiagnosticLine(it->path() / "load");
+            if (load != "n/a") {
+                loadRaw = load;
+                if (parseDiagnosticCounterPair(load, firstCounter, secondCounter)) {
+                    busyPercent = gpuCounterPercent("devfreq-load:" + name, firstCounter, secondCounter);
+                    busySource = "devfreq-load-counters";
+                }
+            }
+        }
+        if (busyPercent == "n/a") {
+            const std::string busyTime = readDiagnosticLine(it->path() / "busy_time");
+            const std::string totalTime = readDiagnosticLine(it->path() / "total_time");
+            if (busyTime != "n/a" && totalTime != "n/a") {
+                busyPercent = gpuCounterPercent("devfreq-time:" + name, busyTime, totalTime);
+                busySource = "devfreq-busy-total-delta";
+            }
+        }
+        if (busyPercent != "n/a") break;
+    }
+
+    return "gpu-busy-percent=" + busyPercent +
+           " gpu-busy-source=" + busySource +
+           " gpu-load-raw=" + loadRaw +
+           " gpu-busy-probes=kgsl,drm-card,devfreq-load,devfreq-busy-total" +
+           " gpu-frequency=" + frequency;
+}
+
+std::string processUsageDiagnostics() {
+    struct rusage usage {};
+    if (getrusage(RUSAGE_SELF, &usage) != 0) {
+        return "process-cpu-percent=n/a process-peak-rss-mib=n/a";
+    }
+
+    const long long cpuMicros =
+        static_cast<long long>(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000LL +
+        usage.ru_utime.tv_usec + usage.ru_stime.tv_usec;
+    const auto now = std::chrono::steady_clock::now();
+    static std::mutex sampleMutex;
+    static std::chrono::steady_clock::time_point previousWall;
+    static long long previousCpuMicros = -1;
+    std::lock_guard<std::mutex> lock(sampleMutex);
+
+    std::string cpuPercent = "n/a";
+    if (previousCpuMicros >= 0 && previousWall.time_since_epoch().count() != 0) {
+        const auto wallMicros =
+            std::chrono::duration_cast<std::chrono::microseconds>(now - previousWall).count();
+        if (wallMicros > 0) {
+            cpuPercent = std::to_string(
+                static_cast<double>(cpuMicros - previousCpuMicros) * 100.0 /
+                static_cast<double>(wallMicros));
+        }
+    }
+    previousWall = now;
+    previousCpuMicros = cpuMicros;
+    return "process-cpu-percent=" + cpuPercent +
+           " process-rss=" + readDiagnosticValue("/proc/self/status", "VmRSS:") +
+           " process-peak-rss-mib=" + std::to_string(static_cast<double>(usage.ru_maxrss) / 1024.0) +
+           " process-threads=" + readDiagnosticValue("/proc/self/status", "Threads:") +
+           " process-context-switches=" +
+               readDiagnosticValue("/proc/self/status", "voluntary_ctxt_switches:") + "/" +
+               readDiagnosticValue("/proc/self/status", "nonvoluntary_ctxt_switches:");
+}
+
+std::string systemPressureDiagnostics() {
+    return "system-load=" + readDiagnosticLine("/proc/loadavg") +
+           " cpu-pressure=" + readDiagnosticLine("/proc/pressure/cpu") +
+           " memory-pressure=" + readDiagnosticLine("/proc/pressure/memory") +
+           " io-pressure=" + readDiagnosticLine("/proc/pressure/io") +
+           " memory-available=" + readDiagnosticValue("/proc/meminfo", "MemAvailable:") +
+           " cgroup-cpu-usage-usec=" + readDiagnosticValue("/sys/fs/cgroup/cpu.stat", "usage_usec") +
+           " cgroup-cpu-throttled-periods=" + readDiagnosticValue("/sys/fs/cgroup/cpu.stat", "nr_throttled") +
+           " cgroup-cpu-throttled-usec=" + readDiagnosticValue("/sys/fs/cgroup/cpu.stat", "throttled_usec") +
+           " cgroup-memory-current=" + readDiagnosticLine("/sys/fs/cgroup/memory.current") +
+           " cgroup-memory-max=" + readDiagnosticLine("/sys/fs/cgroup/memory.max") +
+           " cpu-frequency-khz=" + cpuFrequencyDiagnostics() +
+           " thermal-max-c=" + thermalDiagnostics() +
+           " " + gpuDiagnostics();
+}
+
+std::string runtimeIdentityDiagnostics() {
+    struct utsname identity {};
+    if (uname(&identity) != 0) return "kernel=n/a architecture=n/a";
+    return "kernel=" + std::string(identity.release) +
+           " architecture=" + std::string(identity.machine);
+}
+
+void appendPlaybackMetrics(mpv_handle *mpv) {
+    static std::once_flag runtimeIdentityLogged;
+    std::call_once(runtimeIdentityLogged, [] {
+        appendHardwareDiagnosticLine("info", "nuvio-system", runtimeIdentityDiagnostics());
+    });
+
+    const std::string line =
+        "playback metrics: sample-window-ms=250 time=" + diagnosticProperty(mpv, "playback-time") +
+        " paused=" + diagnosticProperty(mpv, "pause") +
+        " video-sync=" + diagnosticProperty(mpv, "options/video-sync") +
+        " interpolation=" + diagnosticProperty(mpv, "options/interpolation") +
+        " hwdec=" + diagnosticProperty(mpv, "hwdec-current") +
+        " hwdec-interop=" + diagnosticProperty(mpv, "hwdec-interop") +
+        " hwdec-option=" + diagnosticProperty(mpv, "hwdec") +
+        " vo=" + diagnosticProperty(mpv, "current-vo") +
+        " gpu-api=" + diagnosticProperty(mpv, "options/gpu-api") +
+        " gpu-context=" + diagnosticProperty(mpv, "options/gpu-context") +
+        " source=" + diagnosticProperty(mpv, "video-params/w") + "x" +
+                     diagnosticProperty(mpv, "video-params/h") +
+        " container-fps=" + diagnosticProperty(mpv, "container-fps") +
+        " source-pixfmt=" + diagnosticProperty(mpv, "video-params/pixelformat") +
+        " source-hw-pixfmt=" + diagnosticProperty(mpv, "video-params/hw-pixelformat") +
+        " video-format=" + diagnosticProperty(mpv, "video-format") +
+        " video-frame-info=" + diagnosticProperty(mpv, "video-frame-info") +
+        " video-pts=" + diagnosticProperty(mpv, "video-pts") +
+        " audio-pts=" + diagnosticProperty(mpv, "audio-pts") +
+        " video-selected=" + diagnosticProperty(mpv, "current-tracks/video/selected") +
+        " audio-selected=" + diagnosticProperty(mpv, "current-tracks/audio/selected") +
+        " vo-configured=" + diagnosticProperty(mpv, "vo-configured") +
+        " vo-pixelformat=" + diagnosticProperty(mpv, "video-out-params/pixelformat") +
+        " output-pixfmt=" + diagnosticProperty(mpv, "video-out-params/pixelformat") +
+        " output-fps=" + diagnosticProperty(mpv, "estimated-vf-fps") +
+        " drops=" + diagnosticProperty(mpv, "frame-drop-count") +
+        " decoder-drops=" + diagnosticProperty(mpv, "decoder-frame-drop-count") +
+        " delayed=" + diagnosticProperty(mpv, "vo-delayed-frame-count") +
+        " mistimed=" + diagnosticProperty(mpv, "mistimed-frame-count") +
+        " presentation-delay=" + diagnosticProperty(mpv, "vo-presentation-delay") +
+        " display-sync=" + diagnosticProperty(mpv, "display-sync-active") +
+        " vsync-ratio=" + diagnosticProperty(mpv, "vsync-ratio") +
+        " avsync=" + diagnosticProperty(mpv, "avsync") +
+        " avsync-change=" + diagnosticProperty(mpv, "total-avsync-change") +
+        " codec=" + diagnosticProperty(mpv, "video-codec") +
+        " video-bitrate=" + diagnosticProperty(mpv, "video-bitrate") +
+        " audio-bitrate=" + diagnosticProperty(mpv, "audio-bitrate") +
+        " audio-output=" + diagnosticProperty(mpv, "current-ao") +
+        " speed=" + diagnosticProperty(mpv, "speed") +
+        " display-fps=" + diagnosticProperty(mpv, "display-fps") +
+        " display-size=" + diagnosticProperty(mpv, "display-width") + "x" +
+                          diagnosticProperty(mpv, "display-height") +
+        " cache-seconds=" + diagnosticProperty(mpv, "demuxer-cache-duration") +
+        " cache-speed=" + diagnosticProperty(mpv, "cache-speed") +
+        " cache-paused=" + diagnosticProperty(mpv, "paused-for-cache") +
+        " " + processUsageDiagnostics() +
+        " " + systemPressureDiagnostics();
+    appendHardwareDiagnosticLine("info", "nuvio-metrics", line);
+}
+
+void appendUiPacingMetrics(Player *player, int64_t nowUs) {
+    if (!player) return;
+    if (player->uiMetricsWindowStartUs == 0) player->uiMetricsWindowStartUs = nowUs;
+    const uint64_t elapsedUs = static_cast<uint64_t>(
+        std::max<int64_t>(1, nowUs - player->uiMetricsWindowStartUs));
+    if (elapsedUs < 250000) return;
+
+    auto ms = [](uint64_t microseconds) { return static_cast<double>(microseconds) / 1000.0; };
+    std::ostringstream line;
+    line.setf(std::ios::fixed);
+    line.precision(2);
+    line << "window-ms=" << ms(elapsedUs)
+         << " overlay-active=" << (player->overlayActive ? "yes" : "no")
+         << " overlay-pushed=" << (player->overlayPushed ? "yes" : "no")
+         << " snapshot-in-flight=" << (player->snapInFlight ? "yes" : "no")
+         << " overlay-ticks=" << player->uiCompositeTickCount
+         << " overlay-tick-gap-avg-ms="
+         << (player->uiCompositeTickCount ? ms(player->uiCompositeGapSumUs) / player->uiCompositeTickCount : 0.0)
+         << " overlay-tick-gap-max-ms=" << ms(player->uiCompositeGapMaxUs)
+         << " overlay-tick-gap-over-50ms=" << player->uiCompositeGapOver50ms
+         << " overlay-callback-avg-ms="
+         << (player->uiCompositeTickCount ? ms(player->uiCompositeCallbackSumUs) / player->uiCompositeTickCount : 0.0)
+         << " overlay-callback-max-ms=" << ms(player->uiCompositeCallbackMaxUs)
+         << " overlay-callback-over-16ms=" << player->uiCompositeOver16ms
+         << " gdk-frame-clock=gtk-controls-overlay"
+         << " gdk-frame-ticks=" << player->uiFrameCallbackCount
+         << " gdk-frame-interval-avg-ms="
+         << (player->uiFrameCallbackCount ? ms(player->uiFrameIntervalSumUs) / player->uiFrameCallbackCount : 0.0)
+         << " gdk-frame-interval-max-ms=" << ms(player->uiFrameIntervalMaxUs)
+         << " gdk-frame-jank-estimate=" << player->uiFrameJankEstimate
+         << " gdk-frame-history-gaps=" << player->uiFrameHistoryGaps
+         << " gdk-refresh-interval-ms=" << ms(player->uiRefreshIntervalUs)
+         << " gdk-completed-frames=" << player->uiCompletedFrameCount
+         << " gdk-presentation-feedback=" << player->uiPresentFeedbackCount
+         << " gdk-presentation-unavailable=" << player->uiPresentUnavailableCount
+         << " gdk-present-interval-avg-ms="
+         << (player->uiPresentFeedbackCount > 1
+                 ? ms(player->uiPresentIntervalSumUs) / (player->uiPresentFeedbackCount - 1) : 0.0)
+         << " gdk-present-interval-max-ms=" << ms(player->uiPresentIntervalMaxUs)
+         << " gdk-present-latency-max-ms=" << ms(player->uiPresentLatencyMaxUs)
+         << " gdk-prediction-error-max-ms=" << ms(player->uiPresentPredictionErrorMaxUs);
+    appendHardwareDiagnosticLine("info", "nuvio-ui-metrics", line.str());
+
+    player->uiMetricsWindowStartUs = nowUs;
+    player->uiCompositeTickCount = 0;
+    player->uiCompositeGapSumUs = player->uiCompositeGapMaxUs = player->uiCompositeGapOver50ms = 0;
+    player->uiCompositeCallbackSumUs = player->uiCompositeCallbackMaxUs = 0;
+    player->uiCompositeOver16ms = 0;
+    player->uiFrameCallbackCount = player->uiFrameIntervalSumUs = player->uiFrameIntervalMaxUs = 0;
+    player->uiFrameJankEstimate = player->uiFrameHistoryGaps = 0;
+    player->uiCompletedFrameCount = player->uiPresentFeedbackCount = 0;
+    player->uiPresentIntervalSumUs = player->uiPresentIntervalMaxUs = 0;
+    player->uiPresentLatencyMaxUs = player->uiPresentPredictionErrorMaxUs = 0;
+    player->uiPresentUnavailableCount = 0;
+}
+
+void sendPlayerLog(JNIEnv *env, Player *player, const mpv_event_log_message *msg) {
+    if (!env || !player->eventSink || !player->logMethod || !msg->text) return;
+    jstring prefix = utf8ToJstringChecked(env, msg->prefix);
+    jstring text = utf8ToJstringChecked(env, msg->text);
+    if (prefix && text) {
+        env->CallVoidMethod(player->eventSink, player->logMethod, prefix, (jint)msg->log_level, text);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (prefix) env->DeleteLocalRef(prefix);
+    if (text) env->DeleteLocalRef(text);
+}
+
+void sendPlayerEvent(JNIEnv *env, Player *player, const char *type, double value) {
+    if (!env || !player->eventSink || !player->eventMethod) return;
+    jstring jtype = env->NewStringUTF(type);
+    env->CallVoidMethod(player->eventSink, player->eventMethod, jtype, (jdouble)value);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (jtype) env->DeleteLocalRef(jtype);
+}
+
+void sendPlayerEventFromNativeThread(Player *player, const char *type, double value) {
+    if (!gVm) return;
+    JNIEnv *env = nullptr;
+    bool attachedHere = false;
+    if (gVm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (gVm->AttachCurrentThreadAsDaemon(reinterpret_cast<void **>(&env), nullptr) != JNI_OK) return;
+        attachedHere = true;
+    }
+    sendPlayerEvent(env, player, type, value);
+    if (attachedHere) gVm->DetachCurrentThread();
+}
+
+// Drains the mpv event queue so the core keeps running and tracks EOF.
+void runEventLoop(Player *player) {
+    JNIEnv *env = nullptr;
+    if (gVm && gVm->AttachCurrentThreadAsDaemon((void **)&env, nullptr) != JNI_OK) env = nullptr;
+    auto nextMetrics = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    auto nextPlaybackHealth = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (player->running.load()) {
+        mpv_event *event = mpv_wait_event(player->mpv, 0.05);
+        const auto now = std::chrono::steady_clock::now();
+#if defined(__aarch64__)
+        if (now >= nextPlaybackHealth) {
+            appendHardwareDiagnosticLine("info", "nuvio-playback",
+                "event=HEALTH vo=" + diagnosticProperty(player->mpv, "current-vo") +
+                " hwdec=" + diagnosticProperty(player->mpv, "hwdec-current") +
+                " video-pts=" + diagnosticProperty(player->mpv, "video-pts") +
+                " drops=" + diagnosticProperty(player->mpv, "frame-drop-count") +
+                " decoder-drops=" + diagnosticProperty(player->mpv, "decoder-frame-drop-count"));
+            nextPlaybackHealth = now + std::chrono::seconds(10);
+        }
+#endif
+        if (steamFrameDiagnosticsEnabled() && now >= nextMetrics) {
+            const auto metricsStart = std::chrono::steady_clock::now();
+            appendPlaybackMetrics(player->mpv);
+            const auto metricsMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - metricsStart).count();
+            if (metricsMs >= 16) appendHardwareDiagnosticLine(
+                "warn", "nuvio-metrics", "metrics-call-duration-ms=" + std::to_string(metricsMs));
+            nextMetrics = now + std::chrono::milliseconds(250);
+        }
+        if (!event || event->event_id == MPV_EVENT_NONE) continue;
+        switch (event->event_id) {
+            case MPV_EVENT_COMMAND_REPLY:
+                if ((event->reply_userdata >> 32) == kOverlayReplyTag) {
+                    // Rebuild the full sequence number from its low 32 bits.
+                    uint64_t issued = player->overlaySeqIssued.load();
+                    uint64_t seq = (issued & ~0xffffffffull) | (event->reply_userdata & 0xffffffffu);
+                    if (seq > issued) seq -= 0x100000000ull;
+                    markOverlayDone(player, seq);
+                }
+                break;
+            case MPV_EVENT_LOG_MESSAGE: {
+                auto *msg = static_cast<mpv_event_log_message *>(event->data);
+                if (msg) {
+                    appendHardwareDiagnostic(msg);
+                    if (msg->log_level <= MPV_LOG_LEVEL_ERROR && msg->text) {
+                        std::string prefix = msg->prefix ? msg->prefix : "";
+                        std::string text = msg->text;
+                        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                        if (prefix.rfind("ad", 0) == 0 || prefix.rfind("ao", 0) == 0 ||
+                            text.find("audio decoder") != std::string::npos ||
+                            text.find("audio output") != std::string::npos) {
+                            player->audioErrorSeen.store(true);
+                        }
+                    }
+                    NUVIO_LOG("mpv[%s] %s: %s", msg->level, msg->prefix, msg->text);
+                    if (msg->log_level <= MPV_LOG_LEVEL_INFO) {
+                        sendPlayerLog(env, player, msg);
+                    }
+                }
+                break;
+            }
+            case MPV_EVENT_END_FILE: {
+                auto *end = static_cast<mpv_event_end_file *>(event->data);
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine(
+                        end && end->reason == MPV_END_FILE_REASON_ERROR ? "error" : "info",
+                        "nuvio-startup",
+                        std::string("event=END_FILE reason=") +
+                            (end ? std::to_string(end->reason) : "unknown") +
+                            " error=" + (end ? std::to_string(end->error) : "unknown"));
+                }
+                if (end && end->reason == MPV_END_FILE_REASON_EOF) {
+                    player->ended.store(true);
+                }
+                if (end && end->reason == MPV_END_FILE_REASON_ERROR) {
+                    sendPlayerEvent(env, player, player->audioErrorSeen.load() ? "mpvEndFileAudioError" : "mpvEndFileError", end->error);
+                }
+                break;
+            }
+            case MPV_EVENT_START_FILE:
+                player->ended.store(false);
+                player->firstFrameShown.store(false);  // re-show loading for the new file
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=START_FILE " +
+                        std::string("video-format=") + diagnosticProperty(player->mpv, "video-format") +
+                        " audio-format=" + diagnosticProperty(player->mpv, "audio-format"));
+                }
+                break;
+            case MPV_EVENT_FILE_LOADED:
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=FILE_LOADED " +
+                        std::string("duration=") + diagnosticProperty(player->mpv, "duration") +
+                        " video-format=" + diagnosticProperty(player->mpv, "video-format") +
+                        " audio-format=" + diagnosticProperty(player->mpv, "audio-format") +
+                        " video-params=" + diagnosticProperty(player->mpv, "video-params/w") +
+                        "x" + diagnosticProperty(player->mpv, "video-params/h"));
+                }
+                break;
+            case MPV_EVENT_VIDEO_RECONFIG:
+                appendHardwareDiagnosticLine("info", "nuvio-playback",
+                    "event=VIDEO_RECONFIG vo=" + diagnosticProperty(player->mpv, "current-vo") +
+                    " hwdec=" + diagnosticProperty(player->mpv, "hwdec-current") +
+                    " decoder=" + diagnosticProperty(player->mpv, "video-codec") +
+                    " output-pixfmt=" + diagnosticProperty(player->mpv, "video-out-params/pixelformat"));
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=VIDEO_RECONFIG " +
+                        std::string("vo=") + diagnosticProperty(player->mpv, "current-vo") +
+                        " vo-configured=" + diagnosticProperty(player->mpv, "vo-configured") +
+                        " hwdec=" + diagnosticProperty(player->mpv, "hwdec-current") +
+                        " source-pixfmt=" + diagnosticProperty(player->mpv, "video-params/pixelformat") +
+                        " source-hw-pixfmt=" + diagnosticProperty(player->mpv, "video-params/hw-pixelformat") +
+                        " output-pixfmt=" + diagnosticProperty(player->mpv, "video-out-params/pixelformat"));
+                }
+                break;
+            case MPV_EVENT_AUDIO_RECONFIG:
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=AUDIO_RECONFIG audio-format=" + diagnosticProperty(player->mpv, "audio-format") +
+                        " ao=" + diagnosticProperty(player->mpv, "current-ao"));
+                }
+                break;
+            case MPV_EVENT_PLAYBACK_RESTART:
+                player->playbackRestartCount.fetch_add(1, std::memory_order_relaxed);
+                player->firstFrameShown.store(true);
+                appendHardwareDiagnosticLine("info", "nuvio-playback",
+                    "event=PLAYBACK_RESTART vo=" + diagnosticProperty(player->mpv, "current-vo") +
+                    " hwdec=" + diagnosticProperty(player->mpv, "hwdec-current") +
+                    " drops=" + diagnosticProperty(player->mpv, "frame-drop-count") +
+                    " decoder-drops=" + diagnosticProperty(player->mpv, "decoder-frame-drop-count"));
+                if (steamFrameDiagnosticsEnabled()) {
+                    appendHardwareDiagnosticLine("info", "nuvio-startup",
+                        "event=PLAYBACK_RESTART " +
+                        std::string("video-pts=") + diagnosticProperty(player->mpv, "video-pts") +
+                        " audio-pts=" + diagnosticProperty(player->mpv, "audio-pts") +
+                        " video-format=" + diagnosticProperty(player->mpv, "video-format") +
+                        " vo-configured=" + diagnosticProperty(player->mpv, "vo-configured"));
+                }
+                break;
+            case MPV_EVENT_SHUTDOWN:
+                player->running.store(false);
+                break;
+            default:
+                break;
+        }
+    }
+    if (env) gVm->DetachCurrentThread();
+}
+
+static void syncLinuxSubtitleTrackOverride(Player *p, bool force) {
+    if (!p || !p->mpv) return;
+    std::lock_guard<std::mutex> lock(p->subtitleStyleMutex);
+    if (!p->hasAppliedSubtitleStyle) return;
+    std::string codec = mpvGetStr(p->mpv, "current-tracks/sub/codec");
+    for (char &ch : codec) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    bool isAss = codec == "ass" || codec == "ssa";
+    double assScale = p->subtitleFontSize / 54.0;
+    std::string assOverride = !isAss
+        ? "no"
+        : (!p->subtitleUseLibass ? "force" : (std::abs(assScale - 1.0) <= 0.001 ? "no" : "scale"));
+    double effectiveScale = assOverride == "scale" ? assScale : 1.0;
+    int64_t effectivePosition = assOverride == "scale" ? 100 : p->subtitleRawPosition;
+    std::string styleOverride = assOverride == "force"
+        ? (p->subtitleBold ? "Bold=1" : "Bold=0")
+        : "";
+
+    bool overrideChanged = force || p->appliedSubtitleAssOverride != assOverride;
+    bool styleOverrideChanged = force || overrideChanged || p->appliedSubtitleAssStyleOverride != styleOverride;
+    bool scaleChanged = force || p->appliedSubtitleScale != effectiveScale;
+    bool positionChanged = force || p->appliedSubtitlePosition != effectivePosition;
+
+    if (overrideChanged) {
+        mpv_set_property_string(p->mpv, "sub-ass-override", assOverride.c_str());
+    }
+    if (styleOverrideChanged) {
+        const char *styleOverridesCommand[] = {
+            "change-list",
+            "sub-ass-style-overrides",
+            styleOverride.empty() ? "clr" : "set",
+            styleOverride.empty() ? "" : styleOverride.c_str(),
+            nullptr
+        };
+        mpv_command(p->mpv, styleOverridesCommand);
+    }
+    if (scaleChanged) {
+        mpvSetDouble(p->mpv, "sub-scale", effectiveScale);
+    }
+    if (positionChanged) {
+        std::string pos = std::to_string(effectivePosition);
+        mpv_set_property_string(p->mpv, "sub-pos", pos.c_str());
+    }
+    p->appliedSubtitleAssOverride = assOverride;
+    p->appliedSubtitleAssStyleOverride = styleOverride;
+    p->appliedSubtitleScale = effectiveScale;
+    p->appliedSubtitlePosition = effectivePosition;
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
+    gVm = vm;
+    // On process exit the detached GTK thread keeps running gtk_main and firing
+    // timers while libraries unload; flag shutdown so those callbacks bail.
+    std::atexit([] { gShuttingDown.store(true); });
+    return JNI_VERSION_1_6;
+}
+
+extern "C" {
+
+#define NP(name) \
+    Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_##name
+
+// Initialize GTK before AWT/Compose/Skia (called as the first statement of
+// main() on Linux). On some JDK builds (Ubuntu's OpenJDK) AWT/Skiko partially
+// loads libgdk-3 without a full GTK init, registering GdkDisplayManager in a
+// state that makes our later gtk_init on the bridge thread abort with a GType
+// conflict. Initializing GTK first, on the JVM main thread, registers the GDK
+// types once and canonically; the bridge thread's gtk_init then no-ops.
+// Approach from skoruppa's linux-webkitgtk branch (initGtkEarly).
+JNIEXPORT jboolean JNICALL NP(initGtkEarly)(JNIEnv *, jobject) {
+    const char *waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    const char *sessionType = std::getenv("XDG_SESSION_TYPE");
+    if ((waylandDisplay && *waylandDisplay) ||
+        (sessionType && std::strcmp(sessionType, "wayland") == 0)) {
+        // Rootless XWayland leaves X11 windows un-reparented. AWT needs to know
+        // before it creates the first window, or its canvas can keep stale bounds.
+        setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 0);
+    }
+
+    // Same backend pin as gtkThreadMain: the controls overlay is driven with
+    // X11/XComposite, so GTK must not come up on the Wayland backend here.
+    gdk_set_allowed_backends("x11");
+    int argc = 0;
+    if (!gtk_init_check(&argc, nullptr)) {
+        NUVIO_ERR("initGtkEarly: gtk_init_check failed");
+        return JNI_FALSE;
+    }
+    NUVIO_LOG("initGtkEarly: GTK initialized before AWT/Skia");
+    return JNI_TRUE;
+}
+
+#if defined(__aarch64__)
+static const char *openXrResultName(XrResult result) {
+    switch (result) {
+        case XR_ERROR_INITIALIZATION_FAILED: return "XR_ERROR_INITIALIZATION_FAILED";
+        case XR_ERROR_RUNTIME_FAILURE: return "XR_ERROR_RUNTIME_FAILURE";
+        case XR_ERROR_EXTENSION_NOT_PRESENT: return "XR_ERROR_EXTENSION_NOT_PRESENT";
+        case XR_ERROR_LIMIT_REACHED: return "XR_ERROR_LIMIT_REACHED";
+        case XR_ERROR_RUNTIME_UNAVAILABLE: return "XR_ERROR_RUNTIME_UNAVAILABLE";
+        case XR_ERROR_API_VERSION_UNSUPPORTED: return "XR_ERROR_API_VERSION_UNSUPPORTED";
+        case XR_ERROR_OUT_OF_MEMORY: return "XR_ERROR_OUT_OF_MEMORY";
+        default: return "unknown";
+    }
+}
+
+static void logVrRuntimeEnvironment(const char *stage) {
+    const char *manifest = std::getenv("XR_RUNTIME_JSON");
+    const char *libraryPath = "/opt/steamvr/bin/linuxarm64/vrclient.so";
+    const char *ldLibraryPath = std::getenv("LD_LIBRARY_PATH");
+    const char *display = std::getenv("DISPLAY");
+    const char *waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    const bool sharedMemoryAccessible = access("/dev/shm", R_OK | W_OK) == 0;
+    const bool manifestVisible = manifest && *manifest && access(manifest, R_OK) == 0;
+    const bool libraryVisible = access(libraryPath, R_OK) == 0;
+    appendHardwareDiagnosticLine("info", "nuvio-vr",
+        "event=RUNTIME_ENV stage=" + std::string(stage) +
+        " manifest=" + (manifest && *manifest ? std::string(manifest) : "unset") +
+        " manifest-readable=" + (manifestVisible ? "yes" : "no") +
+        " steamvr-client-readable=" + (libraryVisible ? "yes" : "no") +
+        " shared-memory-access=" + (sharedMemoryAccessible ? "yes" : "no") +
+        " ld-library-path=" + (ldLibraryPath && *ldLibraryPath ? std::string(ldLibraryPath) : "unset") +
+        " display=" + (display && *display ? std::string(display) : "unset") +
+        " wayland-display=" + (waylandDisplay && *waylandDisplay ? std::string(waylandDisplay) : "unset"));
+    if (libraryVisible) {
+        dlerror();
+        void *client = dlopen(libraryPath, RTLD_LAZY | RTLD_LOCAL);
+        const char *loadError = dlerror();
+        appendHardwareDiagnosticLine(client ? "info" : "error", "nuvio-vr",
+            "event=RUNTIME_LIBRARY_LOAD stage=" + std::string(stage) +
+            " result=" + (client ? "success" : "failed") +
+            (loadError ? " reason=" + std::string(loadError) : ""));
+        if (client) dlclose(client);
+    }
+}
+
+static void collectSteamVrFailureLogs() {
+    const char *dataDir = g_get_user_data_dir();
+    const char *homeDir = std::getenv("HOME");
+    const std::filesystem::path dataLogDir =
+        (dataDir && *dataDir ? std::filesystem::path(dataDir) : std::filesystem::path(".")) /
+        "Steam/logs";
+    const std::filesystem::path homeLogDir =
+        (homeDir && *homeDir ? std::filesystem::path(homeDir) : std::filesystem::path(".")) /
+        ".local/share/Steam/logs";
+    std::vector<std::filesystem::path> logDirs{dataLogDir};
+    if (homeLogDir != dataLogDir) logDirs.push_back(homeLogDir);
+    std::error_code ec;
+    std::vector<std::filesystem::directory_entry> candidates;
+    for (const auto &logDir : logDirs) {
+        ec.clear();
+        if (!std::filesystem::is_directory(logDir, ec)) continue;
+        for (std::filesystem::directory_iterator it(logDir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const std::string name = it->path().filename().string();
+            const bool clientLog = name.rfind("xrclient", 0) == 0 || name.rfind("vrclient", 0) == 0;
+            const bool runtimeLog = name == "vrserver.txt" || name == "vrcompositor.txt";
+            if ((clientLog || runtimeLog) && it->path().extension() == ".txt") candidates.push_back(*it);
+        }
+    }
+    if (candidates.empty()) {
+        appendHardwareDiagnosticLine("warn", "nuvio-vr",
+            "event=STEAMVR_LOG_COLLECTION status=no-log-files data-path=" + dataLogDir.string() +
+            " home-path=" + homeLogDir.string());
+        return;
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
+        std::error_code leftError, rightError;
+        return a.last_write_time(leftError) > b.last_write_time(rightError);
+    });
+    if (candidates.size() > 4) candidates.resize(4);
+    appendHardwareDiagnosticLine("info", "nuvio-vr",
+        "event=STEAMVR_LOG_COLLECTION status=started paths=" + dataLogDir.string() + "," + homeLogDir.string() +
+        " files=" + std::to_string(candidates.size()));
+
+    const std::vector<std::string> needles = {
+        "error", "failed", "failure", "init_internal", "openxr", "shared memory",
+        "peercred", "permission", "/dev/shm"
+    };
+    size_t emitted = 0;
+    for (const auto &entry : candidates) {
+        const uintmax_t size = entry.file_size(ec);
+        if (ec) { ec.clear(); continue; }
+        constexpr uintmax_t maxReadBytes = 256 * 1024;
+        std::ifstream input(entry.path(), std::ios::binary);
+        if (!input) continue;
+        if (size > maxReadBytes) input.seekg(static_cast<std::streamoff>(size - maxReadBytes));
+        std::string line;
+        size_t fileLines = 0;
+        while (emitted < 48 && fileLines < 16 && std::getline(input, line)) {
+            std::string lower = line;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (std::none_of(needles.begin(), needles.end(), [&](const auto &needle) {
+                    return lower.find(needle) != std::string::npos;
+                })) continue;
+            if (line.size() > 1200) line.resize(1200);
+            appendHardwareDiagnosticLine("warn", "steamvr-log",
+                "file=" + entry.path().filename().string() + " " + line);
+            ++fileLines;
+            ++emitted;
+        }
+    }
+    appendHardwareDiagnosticLine("info", "nuvio-vr",
+        "event=STEAMVR_LOG_COLLECTION status=complete lines=" + std::to_string(emitted));
+}
+
+static XrResult probeVrRuntime() {
+    logVrRuntimeEnvironment("probe-start");
+    uint32_t extensionCount = 0;
+    XrResult result = xrEnumerateInstanceExtensionProperties(
+        nullptr, 0, &extensionCount, nullptr);
+    if (XR_FAILED(result)) {
+        logVrRuntimeEnvironment("enumerate-extensions");
+        return result;
+    }
+    std::vector<XrExtensionProperties> extensions(extensionCount);
+    for (auto &extension : extensions) extension.type = XR_TYPE_EXTENSION_PROPERTIES;
+    result = xrEnumerateInstanceExtensionProperties(
+        nullptr, extensionCount, &extensionCount, extensions.data());
+    if (XR_FAILED(result)) {
+        logVrRuntimeEnvironment("read-extensions");
+        return result;
+    }
+    const bool hasOpenGl = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
+        return std::strcmp(extension.extensionName, "XR_KHR_opengl_enable") == 0;
+    });
+    if (!hasOpenGl) {
+        logVrRuntimeEnvironment("missing-opengl-extension");
+        return XR_ERROR_EXTENSION_NOT_PRESENT;
+    }
+
+    XrInstanceCreateInfo instanceInfo{XR_TYPE_INSTANCE_CREATE_INFO};
+    std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
+    // SteamVR on Steam Frame currently accepts OpenXR 1.0 applications.
+    instanceInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+    const char *enabled[] = {"XR_KHR_opengl_enable"};
+    instanceInfo.enabledExtensionCount = 1;
+    instanceInfo.enabledExtensionNames = enabled;
+    XrInstance instance = XR_NULL_HANDLE;
+    result = xrCreateInstance(&instanceInfo, &instance);
+    if (XR_FAILED(result)) {
+        logVrRuntimeEnvironment("create-instance");
+        appendHardwareDiagnosticLine("error", "nuvio-vr",
+            "event=RUNTIME_CREATE_INSTANCE_FAILED result=" +
+            std::to_string(static_cast<int>(result)) +
+            " name=" + openXrResultName(result));
+        return result;
+    }
+    XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO};
+    systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    XrSystemId system = XR_NULL_SYSTEM_ID;
+    result = xrGetSystem(instance, &systemInfo, &system);
+    xrDestroyInstance(instance);
+    if (XR_FAILED(result)) {
+        appendHardwareDiagnosticLine("error", "nuvio-vr",
+            "event=RUNTIME_GET_SYSTEM_FAILED result=" +
+            std::to_string(static_cast<int>(result)) +
+            " name=" + openXrResultName(result));
+    }
+    return result;
+}
+
+static bool waitForVideoOutput(mpv_handle *mpv, const char *expected) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    do {
+        if (mpvGetStr(mpv, "current-vo") == expected) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+}
+
+// A live VO change on Steam Frame can leave Iris V4L2 queues reconfigured but
+// never restarted. Force mpv through a seek at its current position and require
+// a fresh PLAYBACK_RESTART and a new mpv render-frame update before presenting
+// the libmpv output path as ready. A restart or audio clock alone can precede a
+// stalled V4L2 video queue.
+static bool refreshPlaybackAfterOutputChange(Player *player, const char *expectedVo,
+                                             nuvio::OpenXrMpvRenderer *frameRenderer = nullptr) {
+    int wasPaused = 0;
+    const bool pauseStateKnown = mpv_get_property(player->mpv, "pause", MPV_FORMAT_FLAG, &wasPaused) >= 0;
+    if (pauseStateKnown && wasPaused) {
+        const int unpause = 0;
+        mpv_set_property(player->mpv, "pause", MPV_FORMAT_FLAG, &unpause);
+    }
+    auto restorePause = [&]() {
+        if (pauseStateKnown && wasPaused) mpv_set_property(player->mpv, "pause", MPV_FORMAT_FLAG, &wasPaused);
+    };
+    double position = 0.0;
+    if (mpv_get_property(player->mpv, "time-pos", MPV_FORMAT_DOUBLE, &position) < 0 ||
+        !std::isfinite(position) || position < 0.0) {
+        restorePause();
+        appendHardwareDiagnosticLine("error", "nuvio-vr",
+            std::string("event=OUTPUT_REFRESH_FAILED reason=time-pos-unavailable vo=") + expectedVo);
+        return false;
+    }
+    char positionArg[48];
+    std::snprintf(positionArg, sizeof(positionArg), "%.6f", position);
+    // Count only restarts and video updates that occur after this exact seek;
+    // changing the VO may already have emitted a PLAYBACK_RESTART.
+    const uint64_t restartCountBeforeSeek =
+        player->playbackRestartCount.load(std::memory_order_relaxed);
+    const uint64_t frameUpdatesBefore = frameRenderer ? frameRenderer->videoFrameUpdateCount() : 0;
+    const char *command[] = {"seek", positionArg, "absolute+exact", nullptr};
+    const int seekResult = mpv_command(player->mpv, command);
+    appendHardwareDiagnosticLine(seekResult < 0 ? "error" : "info", "nuvio-vr",
+        std::string("event=OUTPUT_REFRESH_REQUESTED vo=") + expectedVo +
+        " position=" + positionArg + " result=" + std::to_string(seekResult) +
+        " was-paused=" + (wasPaused ? "yes" : "no") +
+        " hwdec=" + diagnosticProperty(player->mpv, "hwdec-current"));
+    if (seekResult < 0) {
+        restorePause();
+        return false;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+    double lastVideoPosition = position;
+    auto lastVideoProgress = std::chrono::steady_clock::now();
+    bool videoClockAdvanced = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!player->running.load()) {
+            restorePause();
+            return false;
+        }
+        if (player->playbackRestartCount.load(std::memory_order_relaxed) > restartCountBeforeSeek &&
+            mpvGetStr(player->mpv, "current-vo") == expectedVo) {
+            const std::string hwdec = diagnosticProperty(player->mpv, "hwdec-current");
+            const std::string codec = diagnosticProperty(player->mpv, "video-codec");
+            const bool hasVideo = !codec.empty() && codec != "n/a" && codec != "no";
+            const bool decoderReady = !hasVideo ||
+                (!hwdec.empty() && hwdec != "n/a" && hwdec != "unknown" &&
+                 (player->decoderPriority == 2 || hwdec != "no"));
+            if (hasVideo) {
+                double currentPosition = lastVideoPosition;
+                if (mpv_get_property(player->mpv, "time-pos", MPV_FORMAT_DOUBLE, &currentPosition) >= 0 &&
+                    std::isfinite(currentPosition) && currentPosition > lastVideoPosition + 0.04) {
+                    lastVideoPosition = currentPosition;
+                    lastVideoProgress = std::chrono::steady_clock::now();
+                    videoClockAdvanced = true;
+                }
+            }
+            const bool videoAdvancing = !hasVideo || (frameRenderer
+                ? frameRenderer->videoFrameUpdateCount() > frameUpdatesBefore
                 : videoClockAdvanced && std::chrono::steady_clock::now() - lastVideoProgress < std::chrono::milliseconds(750));
             if (decoderReady && videoAdvancing) {
                 appendHardwareDiagnosticLine("info", "nuvio-vr",
