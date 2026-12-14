@@ -720,6 +720,9 @@ private:
         const bool hasInteractionRenderModel = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
             return std::strcmp(extension.extensionName, XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME) == 0;
         });
+        const bool hasUuid = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
+            return std::strcmp(extension.extensionName, XR_EXT_UUID_EXTENSION_NAME) == 0;
+        });
         if (!hasOpenGl) {
             if (error) *error = "The Steam Frame OpenXR runtime does not expose XR_KHR_opengl_enable";
             return false;
@@ -727,14 +730,19 @@ private:
 
         std::vector<const char *> enabled{XR_KHR_OPENGL_ENABLE_EXTENSION_NAME};
         if (hasSteamFrameControllers) enabled.push_back("XR_VALVE_frame_controller_interaction");
-        const bool enableRuntimeModels = hasRenderModel && hasInteractionRenderModel;
+        // The app requests OpenXR 1.0 below. XR_EXT_render_model therefore
+        // requires XR_EXT_uuid as an enabled instance extension.
+        bool enableRuntimeModels = hasRenderModel && hasInteractionRenderModel && hasUuid;
         if (enableRuntimeModels) {
+            enabled.push_back(XR_EXT_UUID_EXTENSION_NAME);
             enabled.push_back(XR_EXT_RENDER_MODEL_EXTENSION_NAME);
             enabled.push_back(XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME);
         }
         log(std::string("OpenXR runtime model extensions render-model=") +
             (hasRenderModel ? "yes" : "no") + " interaction-render-model=" +
-            (hasInteractionRenderModel ? "yes" : "no"));
+            (hasInteractionRenderModel ? "yes" : "no") + " uuid=" +
+            (hasUuid ? "yes" : "no") + " enabled=" +
+            (enableRuntimeModels ? "yes" : "no"));
         XrInstanceCreateInfo instanceInfo{XR_TYPE_INSTANCE_CREATE_INFO};
         std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
         instanceInfo.applicationInfo.applicationVersion = 1;
@@ -745,6 +753,16 @@ private:
         instanceInfo.enabledExtensionCount = static_cast<uint32_t>(enabled.size());
         instanceInfo.enabledExtensionNames = enabled.data();
         result = xrCreateInstance(&instanceInfo, &xrInstance_);
+        if (XR_FAILED(result) && enableRuntimeModels) {
+            log("OpenXR instance creation with runtime model extensions failed: " +
+                xrError(XR_NULL_HANDLE, result) + "; retrying without optional model extensions");
+            xrInstance_ = XR_NULL_HANDLE;
+            enabled.resize(hasSteamFrameControllers ? 2 : 1);
+            instanceInfo.enabledExtensionCount = static_cast<uint32_t>(enabled.size());
+            instanceInfo.enabledExtensionNames = enabled.data();
+            result = xrCreateInstance(&instanceInfo, &xrInstance_);
+            enableRuntimeModels = false;
+        }
         if (XR_FAILED(result)) return failXr(error, "create OpenXR instance", result);
         if (enableRuntimeModels) loadRuntimeRenderModelFunctions();
         if (!createControllerActions(hasSteamFrameControllers)) {

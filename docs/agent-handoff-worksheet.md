@@ -21,6 +21,7 @@ Keep this file to major project facts and durable decisions. Treat attached logs
 - Flat playback and hardware decode worked on the restored baseline. `v4l2m2m-copy` can still be hardware decode; interpret it with the full decoder and frame timeline.
 - VR entry has reached SteamVR, trigger clicks have controlled playback, and later runs restored 2D playback on exit. Earlier VR runs showed black video, a cropped UI, lag, and missing or unusable controller visuals.
 - SteamVR 2.19.5 advertised the Steam Frame interaction profile and both runtime render-model extensions in supplied logs. Those extensions provide model data for the app to render; they do not automatically insert SteamVR's compositor controller overlay into NuvioFrame.
+- On OpenXR 1.0, `XR_EXT_render_model` requires `XR_EXT_uuid` to be enabled; omitting this dependency caused the headset's `xrCreateInstance` validation failure in build 103.
 - CI success confirms build/package only. Headset behavior must be confirmed with a device run and its log.
 
 ## Durable workflow decisions

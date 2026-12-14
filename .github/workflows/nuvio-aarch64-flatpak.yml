@@ -1,5 +1,5 @@
 name: NuvioFrame Steam Frame VR Flatpak
-run-name: NuvioFrame - ${{ inputs.version || '0.01.5' }} - VR Testing
+run-name: NuvioFrame - ${{ inputs.version || '0.01.6' }} - VR Testing
 
 concurrency:
   group: nuvio-arm64-active
@@ -11,7 +11,7 @@ on:
       version:
         description: VR testing version label
         required: false
-        default: '0.01.5'
+        default: '0.01.6'
         type: string
       publish_release:
         description: Attach the Flatpak directly to a GitHub prerelease
@@ -37,7 +37,7 @@ jobs:
     name: Build ARM64 Flatpak
     runs-on: ubuntu-24.04-arm
     env:
-      RELEASE_VERSION: ${{ inputs.version || '0.01.5' }}
+      RELEASE_VERSION: ${{ inputs.version || '0.01.6' }}
       NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
       TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
       TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
@@ -205,8 +205,8 @@ jobs:
       - name: Upload Steam Frame ARM64 Flatpak
         uses: actions/upload-artifact@v4
         with:
-          name: NuvioFrame ${{ inputs.version || '0.01.5' }}
-          path: NuvioFrame ${{ inputs.version || '0.01.5' }}.flatpak
+          name: NuvioFrame ${{ inputs.version || '0.01.6' }}
+          path: NuvioFrame ${{ inputs.version || '0.01.6' }}.flatpak
           if-no-files-found: error
           retention-days: 30
 
@@ -214,8 +214,8 @@ jobs:
         if: ${{ inputs.publish_release }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag || format('vr-testing-{0}-build-{1}', inputs.version || '0.01.5', github.run_number) }}
-          name: ${{ inputs.release_name || format('NuvioFrame - {0} - VR Testing', inputs.version || '0.01.5') }}
+          tag_name: ${{ inputs.release_tag || format('vr-testing-{0}-build-{1}', inputs.version || '0.01.6', github.run_number) }}
+          name: ${{ inputs.release_name || format('NuvioFrame - {0} - VR Testing', inputs.version || '0.01.6') }}
           target_commitish: ${{ github.sha }}
           prerelease: true
           body: |
@@ -224,7 +224,7 @@ jobs:
             Install by copying the attached `.flatpak` file to Steam Frame, opening it with Discover, and choosing Install from local source.
             
             This release uses native Linux ARM64 packaging, Vulkan X11 rendering preference, and V4L2 M2M hardware decoding where supported.
-          files: NuvioFrame ${{ inputs.version || '0.01.5' }}.flatpak
+          files: NuvioFrame ${{ inputs.version || '0.01.6' }}.flatpak
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
