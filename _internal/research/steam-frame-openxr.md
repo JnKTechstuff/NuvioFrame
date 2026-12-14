@@ -1,0 +1,37 @@
+# Steam Frame and OpenXR research
+
+Research checked during the VR investigation; re-verify version-sensitive details when changing SDK/runtime integration.
+
+## Steam Frame controllers
+
+Valve documents the Steam Frame controller profile as `XR_VALVE_frame_controller_interaction`, with interaction profile path `/interaction_profiles/valve/frame_controller_valve`. The profile provides controller aim/pose and trigger paths. Bind actions through the active OpenXR profile and log which bindings were selected.
+
+- Valve input documentation: https://partner.steamgames.com/doc/steamhardware/steamframe/input?l=english
+- Steam Frame hardware overview: https://partner.steamgames.com/doc/steamhardware/steamframe
+
+## Runtime-provided controller models
+
+SteamVR can advertise `XR_EXT_render_model` and `XR_EXT_interaction_render_model`. These extensions expose runtime-associated device model assets and state for applications to render. They do not automatically add SteamVR's system controller overlay to an application's scene. To display the exact Steam Frame model in NuvioFrame, the app needs to query the extension, load its glTF asset, track its node state, and render it efficiently.
+
+- Khronos OpenXR reference: https://registry.khronos.org/OpenXR/specs/1.1/man/html/XR_EXT_interaction_render_model.html
+- Khronos OpenXR specification PDF: https://registry.khronos.org/OpenXR/specs/1.1/xrspec.pdf
+- SteamVR/runtime support observed in supplied device log: both extensions were advertised (see device findings).
+
+Assets are requested with a per-session cache UUID. When retrieving GLB bytes, handle the initial buffer-size query result. Refresh available model IDs after `XR_TYPE_EVENT_DATA_INTERACTION_RENDER_MODELS_CHANGED_EXT`; `xrSyncActions` can queue that event, so it is read during a subsequent event poll.
+
+Build-host header compatibility is a concern: Ubuntu Noble's packaged `libopenxr-dev` is 1.0.20 and predates these extension declarations, while the Flatpak build may package a newer loader/SDK. Prefer official recent header definitions when available; if a compatibility header is needed, keep it narrowly scoped, verify constants/types against Khronos headers, and load extension functions through `xrGetInstanceProcAddr`.
+
+## Native target and graphics
+
+Steam Frame supports native Linux ARM64 application deployment. The project targets Linux ARM64 + OpenXR and a native libmpv render path, not an Android package or compatibility layer.
+
+- Valve engine guidance: https://partner.steamgames.com/doc/steamhardware/steamframe/engines/custom
+- Valve deployment guidance: https://partner.steamgames.com/doc/steamhardware/steamframe/loadgames
+- mpv render API: https://github.com/mpv-player/mpv/blob/master/include/mpv/render.h
+- libmpv embedding guidance: https://github.com/mpv-player/mpv-examples/blob/master/libmpv/README.md
+
+## Decoder interpretation
+
+`v4l2m2m-copy` can indicate hardware decode with copied output frames; it does not imply software decoding. Interpret decoder, video output, frame advancement, dropped frames, and queue errors together. A smooth OpenXR frame cadence alone does not prove that video is advancing smoothly.
+
+- Steam Frame codec capabilities depend on the installed SteamOS, FFmpeg, mpv, and selected codec/output path. Re-check current deployed versions when diagnosing a device.

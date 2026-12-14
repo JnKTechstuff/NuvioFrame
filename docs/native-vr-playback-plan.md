@@ -57,6 +57,10 @@ The ARM64 build validates compilation and packaging. The Build 94 FFmpeg log sho
 
 ### Diagnostics for new playback features
 
+### Controller visibility and output recovery
+
+Build 99 confirmed that Steam Frame trigger and aim actions arrive, but the application did not submit controller visuals. Cinema pointer transforms also used half the screen yaw, and action sync stopped on `shouldRender=false` frames. Draw tracked controller bodies and laser rays in a transparent projection layer, keep action sync before the no-render return, and use full screen yaw for ray intersection. On VR exit, switch mpv to `gpu` while its libmpv render context is alive, then stop the renderer and refresh playback; the prior shutdown order left `current-vo=n/a`.
+
 - Record mode changes and runtime failures with a stable `event=` label in `steamframe-hwdec.log`. Include the active video output, decoder and graphics backend where relevant.
 - Log renderer identity once at startup. Record frame counts, render time and failures at a low rate so a lag report can distinguish decoder stalls from rendering stalls.
 - Record playback decoder state and dropped-frame counters every 10 seconds. Keep the heavier per-frame and system metrics behind `NUVIO_STEAMFRAME_DIAGNOSTICS=1`.

@@ -12,6 +12,12 @@
 #include <mpv/render_gl.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+#include "openxr_render_model_compat.h"
+
+#include <gdk-pixbuf/gdk-pixbuf.h>
+
+#define CGLTF_IMPLEMENTATION
+#include "vendor/cgltf.h"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +30,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -186,9 +193,11 @@ void main() {
 
 class OpenXrMpvRenderer::Impl {
 public:
-    Impl(mpv_handle *mpv, Window hostWindow, LogCallback log, InputCallback input, PointerCallback pointer)
+    Impl(mpv_handle *mpv, Window hostWindow, LogCallback log, InputCallback input,
+         PointerCallback pointer, OutputSizeCallback outputSize)
         : mpv_(mpv), hostWindow_(hostWindow), log_(std::move(log)),
-          input_(std::move(input)), pointer_(std::move(pointer)) {}
+          input_(std::move(input)), pointer_(std::move(pointer)),
+          outputSize_(std::move(outputSize)) {}
 
     ~Impl() { stop(); }
 
@@ -266,6 +275,28 @@ private:
         std::vector<XrSwapchainImageOpenGLKHR> images;
     };
 
+    struct RuntimePrimitive {
+        GLuint displayList = 0;
+        GLuint texture = 0;
+        std::array<float, 4> baseColor{1.0f, 1.0f, 1.0f, 1.0f};
+        bool blend = false;
+    };
+
+    struct RuntimeControllerModel {
+        XrRenderModelIdEXT id = XR_NULL_RENDER_MODEL_ID_EXT;
+        XrRenderModelEXT handle = XR_NULL_HANDLE;
+        XrSpace space = XR_NULL_HANDLE;
+        XrPath topLevelPath = XR_NULL_PATH;
+        cgltf_data *gltf = nullptr;
+        std::vector<uint8_t> assetBytes;
+        std::vector<std::vector<RuntimePrimitive>> meshes;
+        std::vector<XrRenderModelNodeStateEXT> nodeStates;
+        std::unordered_map<std::string, size_t> nodeStateByName;
+        XrPosef pose{};
+        bool poseValid = false;
+        bool stateErrorLogged = false;
+    };
+
     static void mpvUpdate(void *opaque) {
         auto *self = static_cast<Impl *>(opaque);
         self->frameDirty_.store(true);
@@ -309,6 +340,9 @@ private:
         uint64_t renderFailures = 0;
         double totalRenderMs = 0.0;
         double maxRenderMs = 0.0;
+        double totalWaitMs = 0.0;
+        double totalXrWorkMs = 0.0;
+        double maxXrWorkMs = 0.0;
         while (!isStopping()) {
             VrPlaybackConfig config;
             uint64_t revision = 0;
@@ -360,6 +394,10 @@ private:
                     ++xrFrames;
                     totalRenderMs += renderMs;
                     maxRenderMs = std::max(maxRenderMs, renderMs);
+                    totalWaitMs += lastFrameWaitMs_;
+                    const double workMs = std::max(0.0, renderMs - lastFrameWaitMs_);
+                    totalXrWorkMs += workMs;
+                    maxXrWorkMs = std::max(maxXrWorkMs, workMs);
                 }
                 if (!rendered) {
                     ++renderFailures;
@@ -409,10 +447,14 @@ private:
                     " flat-frames=" + std::to_string(flatFrames) +
                     " xr-frames=" + std::to_string(xrFrames) +
                     " failures=" + std::to_string(renderFailures) +
-                    " avg-ms=" + std::to_string(frameCount ? totalRenderMs / frameCount : 0.0) +
-                    " max-ms=" + std::to_string(maxRenderMs));
+                    " cycle-avg-ms=" + std::to_string(frameCount ? totalRenderMs / frameCount : 0.0) +
+                    " cycle-max-ms=" + std::to_string(maxRenderMs) +
+                    " xr-wait-avg-ms=" + std::to_string(xrFrames ? totalWaitMs / xrFrames : 0.0) +
+                    " xr-work-avg-ms=" + std::to_string(xrFrames ? totalXrWorkMs / xrFrames : 0.0) +
+                    " xr-work-max-ms=" + std::to_string(maxXrWorkMs));
                 flatFrames = xrFrames = renderFailures = 0;
                 totalRenderMs = maxRenderMs = 0.0;
+                totalWaitMs = totalXrWorkMs = maxXrWorkMs = 0.0;
                 nextRenderHealth = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             }
         }
@@ -597,9 +639,64 @@ private:
             " path=" + path + " result=" + xrError(xrInstance_, result));
     }
 
+    template <typename Function>
+    bool loadInstanceFunction(const char *name, Function *function) {
+        PFN_xrVoidFunction address = nullptr;
+        const XrResult result = xrGetInstanceProcAddr(xrInstance_, name, &address);
+        if (XR_FAILED(result) || !address) {
+            log(std::string("OpenXR render-model function unavailable name=") + name +
+                " result=" + xrError(xrInstance_, result));
+            return false;
+        }
+        *function = reinterpret_cast<Function>(address);
+        return true;
+    }
+
+    bool loadRuntimeRenderModelFunctions() {
+        bool available = true;
+        available &= loadInstanceFunction("xrEnumerateInteractionRenderModelIdsEXT", &enumerateRenderModelIds_);
+        available &= loadInstanceFunction("xrCreateRenderModelEXT", &createRenderModel_);
+        available &= loadInstanceFunction("xrDestroyRenderModelEXT", &destroyRenderModel_);
+        available &= loadInstanceFunction("xrGetRenderModelPropertiesEXT", &getRenderModelProperties_);
+        available &= loadInstanceFunction("xrCreateRenderModelSpaceEXT", &createRenderModelSpace_);
+        available &= loadInstanceFunction("xrCreateRenderModelAssetEXT", &createRenderModelAsset_);
+        available &= loadInstanceFunction("xrDestroyRenderModelAssetEXT", &destroyRenderModelAsset_);
+        available &= loadInstanceFunction("xrGetRenderModelAssetDataEXT", &getRenderModelAssetData_);
+        available &= loadInstanceFunction("xrGetRenderModelAssetPropertiesEXT", &getRenderModelAssetProperties_);
+        available &= loadInstanceFunction("xrGetRenderModelStateEXT", &getRenderModelState_);
+        available &= loadInstanceFunction("xrGetRenderModelPoseTopLevelUserPathEXT", &getRenderModelPosePath_);
+        runtimeRenderModelsAvailable_ = available;
+        log(std::string("OpenXR runtime controller models=") + (available ? "available" : "unavailable"));
+        return available;
+    }
+
+    void destroyRuntimeControllerModel(RuntimeControllerModel &model) {
+        for (auto &mesh : model.meshes) {
+            for (auto &primitive : mesh) {
+                if (primitive.displayList) glDeleteLists(primitive.displayList, 1);
+                if (primitive.texture) glDeleteTextures(1, &primitive.texture);
+            }
+        }
+        model.meshes.clear();
+        if (model.gltf) cgltf_free(model.gltf);
+        model.gltf = nullptr;
+        model.assetBytes.clear();
+        if (model.space != XR_NULL_HANDLE) xrDestroySpace(model.space);
+        model.space = XR_NULL_HANDLE;
+        if (model.handle != XR_NULL_HANDLE && destroyRenderModel_) destroyRenderModel_(model.handle);
+        model.handle = XR_NULL_HANDLE;
+    }
+
+    void destroyRuntimeControllerModels() {
+        for (auto &model : runtimeControllerModels_) destroyRuntimeControllerModel(model);
+        runtimeControllerModels_.clear();
+        runtimeControllerModelsDirty_ = true;
+    }
+
     bool ensureOpenXr(const VrPlaybackConfig &config, std::string *error) {
         if (xrSession_ != XR_NULL_HANDLE) {
             if (config.mode == VrDisplayMode::Cinema) return ensureCinemaSwapchain(config, error);
+            if (outputSize_) outputSize_(0, 0);
             return config.mode != VrDisplayMode::Immersive || ensureImmersiveResources(config, error);
         }
         uint32_t extensionCount = 0;
@@ -617,6 +714,12 @@ private:
         const bool hasSteamFrameControllers = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
             return std::strcmp(extension.extensionName, "XR_VALVE_frame_controller_interaction") == 0;
         });
+        const bool hasRenderModel = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
+            return std::strcmp(extension.extensionName, XR_EXT_RENDER_MODEL_EXTENSION_NAME) == 0;
+        });
+        const bool hasInteractionRenderModel = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
+            return std::strcmp(extension.extensionName, XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME) == 0;
+        });
         if (!hasOpenGl) {
             if (error) *error = "The Steam Frame OpenXR runtime does not expose XR_KHR_opengl_enable";
             return false;
@@ -624,6 +727,14 @@ private:
 
         std::vector<const char *> enabled{XR_KHR_OPENGL_ENABLE_EXTENSION_NAME};
         if (hasSteamFrameControllers) enabled.push_back("XR_VALVE_frame_controller_interaction");
+        const bool enableRuntimeModels = hasRenderModel && hasInteractionRenderModel;
+        if (enableRuntimeModels) {
+            enabled.push_back(XR_EXT_RENDER_MODEL_EXTENSION_NAME);
+            enabled.push_back(XR_EXT_INTERACTION_RENDER_MODEL_EXTENSION_NAME);
+        }
+        log(std::string("OpenXR runtime model extensions render-model=") +
+            (hasRenderModel ? "yes" : "no") + " interaction-render-model=" +
+            (hasInteractionRenderModel ? "yes" : "no"));
         XrInstanceCreateInfo instanceInfo{XR_TYPE_INSTANCE_CREATE_INFO};
         std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
         instanceInfo.applicationInfo.applicationVersion = 1;
@@ -635,6 +746,7 @@ private:
         instanceInfo.enabledExtensionNames = enabled.data();
         result = xrCreateInstance(&instanceInfo, &xrInstance_);
         if (XR_FAILED(result)) return failXr(error, "create OpenXR instance", result);
+        if (enableRuntimeModels) loadRuntimeRenderModelFunctions();
         if (!createControllerActions(hasSteamFrameControllers)) {
             log("OpenXR controller actions unavailable; controller input disabled");
             destroyControllerActions();
@@ -787,7 +899,10 @@ private:
             height = static_cast<uint32_t>(std::max(1.0, std::round(width / aspect)));
         }
         if (cinemaSwapchain_.handle != XR_NULL_HANDLE &&
-            cinemaSwapchain_.width == width && cinemaSwapchain_.height == height) return true;
+            cinemaSwapchain_.width == width && cinemaSwapchain_.height == height) {
+            if (outputSize_) outputSize_(width, height);
+            return true;
+        }
         destroySwapchain(cinemaSwapchain_);
         XrSwapchainCreateInfo createInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
         createInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
@@ -818,6 +933,7 @@ private:
             destroySwapchain(cinemaSwapchain_);
             return failXr(error, "read cinema swapchain images", result);
         }
+        if (outputSize_) outputSize_(width, height);
         log("OpenXR cinema swapchain ready: " + std::to_string(width) + "x" +
             std::to_string(height) + " aspect=" + std::to_string(aspect));
         return true;
@@ -935,6 +1051,7 @@ private:
 
     bool renderXrFrame(const VrPlaybackConfig &config) {
         lastFrameFailure_.clear();
+        lastFrameWaitMs_ = 0.0;
         if (!pollXrEvents()) {
             if (lastFrameFailure_.empty()) lastFrameFailure_ = "OpenXR session exited or was lost";
             return false;
@@ -949,7 +1066,10 @@ private:
         }
         XrFrameWaitInfo waitInfo{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState frameState{XR_TYPE_FRAME_STATE};
+        const auto waitStart = std::chrono::steady_clock::now();
         XrResult result = xrWaitFrame(xrSession_, &waitInfo, &frameState);
+        lastFrameWaitMs_ = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - waitStart).count();
         if (XR_FAILED(result)) {
             lastFrameFailure_ = "xrWaitFrame: " + xrError(xrInstance_, result);
             return false;
@@ -974,6 +1094,7 @@ private:
         // Controller input remains useful while the runtime suppresses eye
         // rendering (for example while the headset is not presenting this
         // session). Sync actions before the shouldRender early return.
+        updateRuntimeControllerModels(frameState.predictedDisplayTime);
         updateControllerInput(frameState.predictedDisplayTime, config);
         if (!shouldRenderKnown_ || lastShouldRender_ != frameState.shouldRender) {
             lastShouldRender_ = frameState.shouldRender;
@@ -1017,7 +1138,9 @@ private:
                                       static_cast<float>(config.videoHeight);
             quadLayer.size = {config.widthMeters, config.widthMeters / videoAspect};
             layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&quadLayer));
-            if (compositionBlendMode_ == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) {
+            const bool hasVisibleRuntimeModel = std::any_of(runtimeControllerModels_.begin(),
+                runtimeControllerModels_.end(), [](const auto &model) { return model.poseValid; });
+            if (compositionBlendMode_ == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND && hasVisibleRuntimeModel) {
                 XrViewState viewState{XR_TYPE_VIEW_STATE};
                 XrViewLocateInfo locateInfo{XR_TYPE_VIEW_LOCATE_INFO};
                 locateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -1325,7 +1448,7 @@ private:
             const bool moved = !pointerPositionSent_ ||
                 std::abs(cursorU_ - lastPointerU_) >= 0.001f ||
                 std::abs(cursorV_ - lastPointerV_) >= 0.001f;
-            if (moved && now - lastPointerUpdate_ >= std::chrono::milliseconds(33)) {
+            if (moved && now - lastPointerUpdate_ >= std::chrono::milliseconds(11)) {
                 pointer_(cursorU_, cursorV_, false);
                 lastPointerU_ = cursorU_;
                 lastPointerV_ = cursorV_;
@@ -1341,6 +1464,443 @@ private:
         controllerTracked_[hand] = tracked;
         log(std::string("Steam Frame controller hand=") + (hand == 0 ? "left" : "right") +
             " tracking=" + (tracked ? "yes" : "no"));
+    }
+
+    GLuint createRuntimeModelTexture(const cgltf_texture_view &view) {
+        const cgltf_texture *texture = view.texture;
+        const cgltf_image *image = texture ? texture->image : nullptr;
+        if (!image || !image->buffer_view) return 0;
+        const uint8_t *encoded = cgltf_buffer_view_data(image->buffer_view);
+        if (!encoded || image->buffer_view->size == 0) return 0;
+        GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
+        if (!loader) return 0;
+        GError *decodeError = nullptr;
+        const bool wrote = gdk_pixbuf_loader_write(
+            loader, encoded, image->buffer_view->size, &decodeError);
+        const bool closed = gdk_pixbuf_loader_close(loader, wrote ? &decodeError : nullptr);
+        GdkPixbuf *pixbuf = wrote && closed ? gdk_pixbuf_loader_get_pixbuf(loader) : nullptr;
+        if (pixbuf) g_object_ref(pixbuf);
+        if (decodeError) {
+            log(std::string("Steam Frame controller texture decode failed: ") + decodeError->message);
+            g_error_free(decodeError);
+        }
+        g_object_unref(loader);
+        if (!pixbuf) return 0;
+
+        const int width = gdk_pixbuf_get_width(pixbuf);
+        const int height = gdk_pixbuf_get_height(pixbuf);
+        const int channels = gdk_pixbuf_get_n_channels(pixbuf);
+        const int rowStride = gdk_pixbuf_get_rowstride(pixbuf);
+        const guchar *pixels = gdk_pixbuf_get_pixels(pixbuf);
+        if (width <= 0 || height <= 0 || width > 4096 || height > 4096 ||
+            channels < 3 || !pixels) {
+            g_object_unref(pixbuf);
+            return 0;
+        }
+        std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4);
+        for (int y = 0; y < height; ++y) {
+            const guchar *row = pixels + static_cast<size_t>(y) * rowStride;
+            for (int x = 0; x < width; ++x) {
+                const size_t src = static_cast<size_t>(x) * channels;
+                const size_t dst = (static_cast<size_t>(y) * width + x) * 4;
+                rgba[dst + 0] = row[src + 0];
+                rgba[dst + 1] = row[src + 1];
+                rgba[dst + 2] = row[src + 2];
+                rgba[dst + 3] = channels >= 4 ? row[src + 3] : 255;
+            }
+        }
+        g_object_unref(pixbuf);
+        GLuint glTexture = 0;
+        glGenTextures(1, &glTexture);
+        glBindTexture(GL_TEXTURE_2D, glTexture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (glGetError() != GL_NO_ERROR) {
+            glDeleteTextures(1, &glTexture);
+            return 0;
+        }
+        return glTexture;
+    }
+
+    bool compileRuntimeModelMeshes(RuntimeControllerModel &model) {
+        if (!model.gltf) return false;
+        model.meshes.resize(model.gltf->meshes_count);
+        for (cgltf_size meshIndex = 0; meshIndex < model.gltf->meshes_count; ++meshIndex) {
+            const cgltf_mesh &mesh = model.gltf->meshes[meshIndex];
+            for (cgltf_size primitiveIndex = 0; primitiveIndex < mesh.primitives_count; ++primitiveIndex) {
+                const cgltf_primitive &primitive = mesh.primitives[primitiveIndex];
+                const cgltf_accessor *positions = cgltf_find_accessor(
+                    &primitive, cgltf_attribute_type_position, 0);
+                if (!positions || primitive.type == cgltf_primitive_type_invalid) continue;
+                GLenum mode = GL_TRIANGLES;
+                switch (primitive.type) {
+                    case cgltf_primitive_type_points: mode = GL_POINTS; break;
+                    case cgltf_primitive_type_lines: mode = GL_LINES; break;
+                    case cgltf_primitive_type_line_loop: mode = GL_LINE_LOOP; break;
+                    case cgltf_primitive_type_line_strip: mode = GL_LINE_STRIP; break;
+                    case cgltf_primitive_type_triangle_strip: mode = GL_TRIANGLE_STRIP; break;
+                    case cgltf_primitive_type_triangle_fan: mode = GL_TRIANGLE_FAN; break;
+                    case cgltf_primitive_type_triangles: break;
+                    default: continue;
+                }
+                RuntimePrimitive draw;
+                const cgltf_material *material = primitive.material;
+                const cgltf_texture_view *baseTexture = nullptr;
+                if (material && material->has_pbr_metallic_roughness) {
+                    std::copy_n(material->pbr_metallic_roughness.base_color_factor, 4,
+                                draw.baseColor.begin());
+                    baseTexture = &material->pbr_metallic_roughness.base_color_texture;
+                }
+                draw.blend = (material && material->alpha_mode == cgltf_alpha_mode_blend) ||
+                             draw.baseColor[3] < 0.999f;
+                if (baseTexture && baseTexture->texture) {
+                    draw.texture = createRuntimeModelTexture(*baseTexture);
+                }
+                const cgltf_accessor *normals = cgltf_find_accessor(
+                    &primitive, cgltf_attribute_type_normal, 0);
+                const cgltf_accessor *texcoords = cgltf_find_accessor(
+                    &primitive, cgltf_attribute_type_texcoord, 0);
+                const cgltf_size count = primitive.indices ? primitive.indices->count : positions->count;
+                draw.displayList = glGenLists(1);
+                if (!draw.displayList) {
+                    if (draw.texture) glDeleteTextures(1, &draw.texture);
+                    continue;
+                }
+                glNewList(draw.displayList, GL_COMPILE);
+                glBegin(mode);
+                for (cgltf_size i = 0; i < count; ++i) {
+                    const cgltf_size vertex = primitive.indices
+                        ? cgltf_accessor_read_index(primitive.indices, i) : i;
+                    cgltf_float value[4]{};
+                    if (!cgltf_accessor_read_float(positions, vertex, value, 3)) continue;
+                    if (normals && cgltf_accessor_read_float(normals, vertex, value, 3)) {
+                        glNormal3f(value[0], value[1], value[2]);
+                    } else {
+                        glNormal3f(0.0f, 0.0f, 1.0f);
+                    }
+                    if (texcoords && cgltf_accessor_read_float(texcoords, vertex, value, 2)) {
+                        float u = value[0], v = value[1];
+                        if (baseTexture && baseTexture->has_transform) {
+                            const auto &transform = baseTexture->transform;
+                            const float scaledU = u * transform.scale[0];
+                            const float scaledV = v * transform.scale[1];
+                            const float cosine = std::cos(transform.rotation);
+                            const float sine = std::sin(transform.rotation);
+                            u = transform.offset[0] + cosine * scaledU - sine * scaledV;
+                            v = transform.offset[1] + sine * scaledU + cosine * scaledV;
+                        }
+                        glTexCoord2f(u, 1.0f - v);
+                    }
+                    cgltf_accessor_read_float(positions, vertex, value, 3);
+                    glVertex3f(value[0], value[1], value[2]);
+                }
+                glEnd();
+                glEndList();
+                model.meshes[meshIndex].push_back(draw);
+            }
+        }
+        return std::any_of(model.meshes.begin(), model.meshes.end(),
+            [](const auto &mesh) { return !mesh.empty(); });
+    }
+
+    bool createRuntimeControllerModel(XrRenderModelIdEXT id, RuntimeControllerModel *model) {
+        if (!model) return false;
+        model->id = id;
+        const char *gltfExtensions[] = {"KHR_materials_unlit", "KHR_texture_transform"};
+        XrRenderModelCreateInfoEXT createInfo{XR_TYPE_RENDER_MODEL_CREATE_INFO_EXT};
+        createInfo.renderModelId = id;
+        createInfo.gltfExtensionCount = static_cast<uint32_t>(std::size(gltfExtensions));
+        createInfo.gltfExtensions = gltfExtensions;
+        XrResult result = createRenderModel_(xrSession_, &createInfo, &model->handle);
+        if (XR_FAILED(result)) {
+            log("Steam Frame runtime controller model create failed id=" + std::to_string(id) +
+                " result=" + xrError(xrInstance_, result));
+            return false;
+        }
+
+        XrRenderModelSpaceCreateInfoEXT spaceInfo{XR_TYPE_RENDER_MODEL_SPACE_CREATE_INFO_EXT};
+        spaceInfo.renderModel = model->handle;
+        result = createRenderModelSpace_(xrSession_, &spaceInfo, &model->space);
+        if (XR_FAILED(result)) {
+            log("Steam Frame runtime controller model space failed id=" + std::to_string(id) +
+                " result=" + xrError(xrInstance_, result));
+            destroyRuntimeControllerModel(*model);
+            return false;
+        }
+
+        XrInteractionRenderModelTopLevelUserPathGetInfoEXT pathInfo{
+            XR_TYPE_INTERACTION_RENDER_MODEL_TOP_LEVEL_USER_PATH_GET_INFO_EXT};
+        pathInfo.topLevelUserPathCount = static_cast<uint32_t>(handPaths_.size());
+        pathInfo.topLevelUserPaths = handPaths_.data();
+        result = getRenderModelPosePath_(model->handle, &pathInfo, &model->topLevelPath);
+        if (XR_FAILED(result)) model->topLevelPath = XR_NULL_PATH;
+
+        XrRenderModelPropertiesGetInfoEXT propertiesInfo{XR_TYPE_RENDER_MODEL_PROPERTIES_GET_INFO_EXT};
+        XrRenderModelPropertiesEXT properties{XR_TYPE_RENDER_MODEL_PROPERTIES_EXT};
+        result = getRenderModelProperties_(model->handle, &propertiesInfo, &properties);
+        if (XR_FAILED(result)) {
+            log("Steam Frame runtime controller model properties failed id=" + std::to_string(id) +
+                " result=" + xrError(xrInstance_, result));
+            destroyRuntimeControllerModel(*model);
+            return false;
+        }
+
+        XrRenderModelAssetCreateInfoEXT assetInfo{XR_TYPE_RENDER_MODEL_ASSET_CREATE_INFO_EXT};
+        assetInfo.cacheId = properties.cacheId;
+        XrRenderModelAssetEXT asset = XR_NULL_HANDLE;
+        result = createRenderModelAsset_(xrSession_, &assetInfo, &asset);
+        if (XR_FAILED(result)) {
+            log("Steam Frame runtime controller asset unavailable id=" + std::to_string(id) +
+                " result=" + xrError(xrInstance_, result));
+            destroyRuntimeControllerModel(*model);
+            return false;
+        }
+
+        XrRenderModelAssetDataGetInfoEXT dataInfo{XR_TYPE_RENDER_MODEL_ASSET_DATA_GET_INFO_EXT};
+        XrRenderModelAssetDataEXT assetData{XR_TYPE_RENDER_MODEL_ASSET_DATA_EXT};
+        result = getRenderModelAssetData_(asset, &dataInfo, &assetData);
+        if ((XR_SUCCEEDED(result) || result == XR_ERROR_SIZE_INSUFFICIENT) &&
+            assetData.bufferCountOutput > 0) {
+            model->assetBytes.resize(assetData.bufferCountOutput);
+            assetData.bufferCapacityInput = static_cast<uint32_t>(model->assetBytes.size());
+            assetData.bufferCountOutput = 0;
+            assetData.buffer = model->assetBytes.data();
+            result = getRenderModelAssetData_(asset, &dataInfo, &assetData);
+            if (XR_SUCCEEDED(result) && assetData.bufferCountOutput <= model->assetBytes.size()) {
+                model->assetBytes.resize(assetData.bufferCountOutput);
+            } else if (XR_SUCCEEDED(result)) {
+                result = XR_ERROR_SIZE_INSUFFICIENT;
+            }
+        } else if (XR_SUCCEEDED(result)) {
+            result = XR_ERROR_RUNTIME_FAILURE;
+        }
+
+        if (XR_SUCCEEDED(result) && properties.animatableNodeCount > 0) {
+            std::vector<XrRenderModelAssetNodePropertiesEXT> nodeProperties(properties.animatableNodeCount);
+            XrRenderModelAssetPropertiesGetInfoEXT nodeInfo{
+                XR_TYPE_RENDER_MODEL_ASSET_PROPERTIES_GET_INFO_EXT};
+            XrRenderModelAssetPropertiesEXT assetProperties{XR_TYPE_RENDER_MODEL_ASSET_PROPERTIES_EXT};
+            assetProperties.nodePropertyCount = static_cast<uint32_t>(nodeProperties.size());
+            assetProperties.nodeProperties = nodeProperties.data();
+            result = getRenderModelAssetProperties_(asset, &nodeInfo, &assetProperties);
+            if (XR_SUCCEEDED(result)) {
+                model->nodeStates.resize(nodeProperties.size());
+                for (size_t index = 0; index < nodeProperties.size(); ++index) {
+                    model->nodeStateByName.emplace(nodeProperties[index].uniqueName, index);
+                }
+            }
+        }
+        destroyRenderModelAsset_(asset);
+        if (XR_FAILED(result)) {
+            log("Steam Frame runtime controller asset read failed id=" + std::to_string(id) +
+                " result=" + xrError(xrInstance_, result));
+            destroyRuntimeControllerModel(*model);
+            return false;
+        }
+
+        cgltf_options parseOptions{};
+        if (model->assetBytes.empty() || cgltf_parse(&parseOptions, model->assetBytes.data(),
+                model->assetBytes.size(), &model->gltf) != cgltf_result_success ||
+            cgltf_load_buffers(&parseOptions, model->gltf, nullptr) != cgltf_result_success ||
+            !compileRuntimeModelMeshes(*model)) {
+            log("Steam Frame runtime controller GLB parse/render failed id=" + std::to_string(id));
+            destroyRuntimeControllerModel(*model);
+            return false;
+        }
+
+        char pathString[XR_MAX_PATH_LENGTH]{};
+        uint32_t pathLength = 0;
+        std::string path = "unknown";
+        if (model->topLevelPath != XR_NULL_PATH &&
+            XR_SUCCEEDED(xrPathToString(xrInstance_, model->topLevelPath,
+                                       sizeof(pathString), &pathLength, pathString))) {
+            path = pathString;
+        }
+        log("Steam Frame runtime controller model ready id=" + std::to_string(id) +
+            " path=" + path + " meshes=" + std::to_string(model->meshes.size()) +
+            " animatable-nodes=" + std::to_string(model->nodeStates.size()));
+        return true;
+    }
+
+    void updateRuntimeControllerModels(XrTime displayTime) {
+        if (!runtimeRenderModelsAvailable_ || xrSession_ == XR_NULL_HANDLE || !sessionRunning_) return;
+        if (runtimeControllerModelsDirty_) {
+            XrInteractionRenderModelIdsEnumerateInfoEXT enumerateInfo{
+                XR_TYPE_INTERACTION_RENDER_MODEL_IDS_ENUMERATE_INFO_EXT};
+            uint32_t idCount = 0;
+            XrResult result = enumerateRenderModelIds_(xrSession_, &enumerateInfo, 0, &idCount, nullptr);
+            if (XR_FAILED(result)) {
+                log("Steam Frame runtime controller model enumeration failed: " + xrError(xrInstance_, result));
+                return;
+            }
+            std::vector<XrRenderModelIdEXT> ids(idCount);
+            if (idCount > 0) {
+                result = enumerateRenderModelIds_(xrSession_, &enumerateInfo, idCount, &idCount, ids.data());
+                if (XR_FAILED(result)) {
+                    log("Steam Frame runtime controller model list failed: " + xrError(xrInstance_, result));
+                    return;
+                }
+                ids.resize(idCount);
+            }
+            for (auto it = runtimeControllerModels_.begin(); it != runtimeControllerModels_.end();) {
+                if (std::find(ids.begin(), ids.end(), it->id) == ids.end()) {
+                    destroyRuntimeControllerModel(*it);
+                    it = runtimeControllerModels_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (XrRenderModelIdEXT id : ids) {
+                const bool alreadyLoaded = std::any_of(runtimeControllerModels_.begin(),
+                    runtimeControllerModels_.end(), [id](const auto &model) { return model.id == id; });
+                if (alreadyLoaded) continue;
+                RuntimeControllerModel model;
+                if (createRuntimeControllerModel(id, &model)) {
+                    runtimeControllerModels_.push_back(std::move(model));
+                }
+            }
+            runtimeControllerModelsDirty_ = false;
+            log("Steam Frame runtime controller model count=" +
+                std::to_string(runtimeControllerModels_.size()));
+        }
+
+        for (auto &model : runtimeControllerModels_) {
+            model.poseValid = false;
+            if (!model.nodeStates.empty()) {
+                XrRenderModelStateGetInfoEXT stateInfo{XR_TYPE_RENDER_MODEL_STATE_GET_INFO_EXT};
+                stateInfo.displayTime = displayTime;
+                XrRenderModelStateEXT state{XR_TYPE_RENDER_MODEL_STATE_EXT};
+                state.nodeStateCount = static_cast<uint32_t>(model.nodeStates.size());
+                state.nodeStates = model.nodeStates.data();
+                const XrResult stateResult = getRenderModelState_(model.handle, &stateInfo, &state);
+                if (XR_FAILED(stateResult)) {
+                    if (!model.stateErrorLogged) {
+                        log("Steam Frame controller model state failed id=" +
+                            std::to_string(model.id) + " result=" + xrError(xrInstance_, stateResult));
+                        model.stateErrorLogged = true;
+                    }
+                    continue;
+                }
+                model.stateErrorLogged = false;
+            }
+            XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+            const XrResult locateResult = xrLocateSpace(model.space, xrSpace_, displayTime, &location);
+            if (XR_FAILED(locateResult) ||
+                (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) == 0 ||
+                (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) == 0) continue;
+            model.pose = location.pose;
+            model.poseValid = true;
+        }
+    }
+
+    static void multiplyPose(const XrPosef &pose) {
+        const auto &q = pose.orientation;
+        const float length = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+        if (length <= 1e-6f) return;
+        const float x = q.x / length, y = q.y / length, z = q.z / length, w = q.w / length;
+        const float angle = 2.0f * std::atan2(std::sqrt(x * x + y * y + z * z), w) * 57.2957795131f;
+        const float axisLength = std::sqrt(x * x + y * y + z * z);
+        glTranslatef(pose.position.x, pose.position.y, pose.position.z);
+        if (axisLength > 1e-6f) glRotatef(angle, x / axisLength, y / axisLength, z / axisLength);
+    }
+
+    void drawRuntimeControllerNode(RuntimeControllerModel &model, const cgltf_node *node) {
+        bool visible = true;
+        const XrRenderModelNodeStateEXT *state = nullptr;
+        if (node->name) {
+            const auto found = model.nodeStateByName.find(node->name);
+            if (found != model.nodeStateByName.end() && found->second < model.nodeStates.size()) {
+                state = &model.nodeStates[found->second];
+                visible = state->isVisible == XR_TRUE;
+            }
+        }
+        if (!visible) return;
+        glPushMatrix();
+        if (state) {
+            multiplyPose(state->nodePose);
+        } else {
+            cgltf_float matrix[16];
+            cgltf_node_transform_local(node, matrix);
+            glMultMatrixf(matrix);
+        }
+        if (node->mesh && model.gltf && !model.meshes.empty()) {
+            const ptrdiff_t meshIndex = node->mesh - model.gltf->meshes;
+            if (meshIndex >= 0 && static_cast<size_t>(meshIndex) < model.meshes.size()) {
+                for (const auto &primitive : model.meshes[static_cast<size_t>(meshIndex)]) {
+                    glColor4fv(primitive.baseColor.data());
+                    if (primitive.texture) {
+                        glEnable(GL_TEXTURE_2D);
+                        glBindTexture(GL_TEXTURE_2D, primitive.texture);
+                    } else {
+                        glDisable(GL_TEXTURE_2D);
+                    }
+                    if (primitive.blend) {
+                        glEnable(GL_BLEND);
+                        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                    } else {
+                        glDisable(GL_BLEND);
+                    }
+                    glCallList(primitive.displayList);
+                }
+            }
+        }
+        for (cgltf_size child = 0; child < node->children_count; ++child) {
+            drawRuntimeControllerNode(model, node->children[child]);
+        }
+        glPopMatrix();
+    }
+
+    void drawRuntimeControllerModels(const XrView &view) {
+        const bool anyTracked = std::any_of(runtimeControllerModels_.begin(), runtimeControllerModels_.end(),
+            [](const auto &model) { return model.poseValid; });
+        if (!anyTracked) return;
+        glPushAttrib(GL_ALL_ATTRIB_BITS);
+        const float nearPlane = 0.05f;
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadIdentity();
+        glFrustum(std::tan(view.fov.angleLeft) * nearPlane,
+                  std::tan(view.fov.angleRight) * nearPlane,
+                  std::tan(view.fov.angleDown) * nearPlane,
+                  std::tan(view.fov.angleUp) * nearPlane,
+                  nearPlane, 30.0f);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        multiplyInversePose(view.pose);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(0);
+        for (auto &model : runtimeControllerModels_) {
+            if (!model.poseValid || !model.gltf) continue;
+            glPushMatrix();
+            multiplyPose(model.pose);
+            const cgltf_scene *scene = model.gltf->scene;
+            if (scene) {
+                for (cgltf_size root = 0; root < scene->nodes_count; ++root) {
+                    drawRuntimeControllerNode(model, scene->nodes[root]);
+                }
+            } else {
+                for (cgltf_size node = 0; node < model.gltf->nodes_count; ++node) {
+                    if (!model.gltf->nodes[node].parent) {
+                        drawRuntimeControllerNode(model, &model.gltf->nodes[node]);
+                    }
+                }
+            }
+            glPopMatrix();
+        }
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glMatrixMode(GL_MODELVIEW);
+        glPopAttrib();
     }
 
     void logInteractionProfiles() {
@@ -1366,6 +1926,10 @@ private:
     }
 
     void updateCinemaCursor(const XrPosef &aim, const VrPlaybackConfig &config) {
+        // The panel pose is rotated by yawRadians. Transform world-space
+        // controller coordinates into that panel's local frame with the full
+        // inverse yaw; using the quaternion half-angle shifts the ray and
+        // makes the pointer miss controls when the panel is turned.
         const float c = std::cos(config.yawRadians), s = std::sin(config.yawRadians);
         const XrVector3f center{-std::sin(config.yawRadians) * config.distanceMeters,
                                 config.verticalOffsetMeters,
@@ -1489,23 +2053,6 @@ private:
         return index < swapchains_.size() && acquireSwapchainImage(swapchains_[index], imageIndex);
     }
 
-    static void drawControllerEllipsoid(float rx, float ry, float rz) {
-        constexpr int rings = 8;
-        constexpr int segments = 12;
-        for (int ring = 0; ring < rings; ++ring) {
-            const float a0 = -1.57079632679f + 3.14159265359f * ring / rings;
-            const float a1 = -1.57079632679f + 3.14159265359f * (ring + 1) / rings;
-            glBegin(GL_QUAD_STRIP);
-            for (int segment = 0; segment <= segments; ++segment) {
-                const float theta = 6.28318530718f * segment / segments;
-                const float cosTheta = std::cos(theta), sinTheta = std::sin(theta);
-                glVertex3f(rx * std::cos(a0) * cosTheta, ry * std::sin(a0), rz * std::cos(a0) * sinTheta);
-                glVertex3f(rx * std::cos(a1) * cosTheta, ry * std::sin(a1), rz * std::cos(a1) * sinTheta);
-            }
-            glEnd();
-        }
-    }
-
     static void multiplyInversePose(const XrPosef &pose) {
         const auto &q = pose.orientation;
         const float sinHalf = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
@@ -1514,68 +2061,6 @@ private:
             glRotatef(angle, -q.x / sinHalf, -q.y / sinHalf, -q.z / sinHalf);
         }
         glTranslatef(-pose.position.x, -pose.position.y, -pose.position.z);
-    }
-
-    void drawTrackedControllers(const XrView &view) {
-        if (!controllerTracked_[0] && !controllerTracked_[1]) return;
-        glPushAttrib(GL_ALL_ATTRIB_BITS);
-        const float nearPlane = 0.05f;
-        glMatrixMode(GL_PROJECTION);
-        glPushMatrix();
-        glLoadIdentity();
-        glFrustum(std::tan(view.fov.angleLeft) * nearPlane,
-                  std::tan(view.fov.angleRight) * nearPlane,
-                  std::tan(view.fov.angleDown) * nearPlane,
-                  std::tan(view.fov.angleUp) * nearPlane,
-                  nearPlane, 30.0f);
-        glMatrixMode(GL_MODELVIEW);
-        glPushMatrix();
-        glLoadIdentity();
-        multiplyInversePose(view.pose);
-        glDisable(GL_TEXTURE_2D);
-        glDisable(GL_CULL_FACE);
-        glDisable(GL_DEPTH_TEST);
-        glUseProgram(0);
-        for (size_t hand = 0; hand < controllerTracked_.size(); ++hand) {
-            if (!controllerTracked_[hand]) continue;
-            const XrPosef &pose = controllerPoses_[hand];
-            glPushMatrix();
-            glTranslatef(pose.position.x, pose.position.y, pose.position.z);
-            const auto &q = pose.orientation;
-            const float sinHalf = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
-            if (sinHalf > 1e-6f) {
-                glRotatef(2.0f * std::atan2(sinHalf, q.w) * 57.2957795131f,
-                          q.x / sinHalf, q.y / sinHalf, q.z / sinHalf);
-            }
-            // Monotone native silhouette of each tracked Steam Frame controller.
-            glColor4f(0.79f, 0.83f, 0.87f, 1.0f);
-            glPushMatrix();
-            glTranslatef(0.0f, 0.0f, 0.047f);
-            drawControllerEllipsoid(0.036f, 0.014f, 0.040f);
-            glPopMatrix();
-            glPushMatrix();
-            glTranslatef(0.0f, -0.052f, 0.072f);
-            glRotatef(-9.0f, 1.0f, 0.0f, 0.0f);
-            drawControllerEllipsoid(0.021f, 0.052f, 0.024f);
-            glPopMatrix();
-            glColor4f(0.20f, 0.24f, 0.28f, 1.0f);
-            glPushMatrix();
-            glTranslatef(hand == 0 ? -0.016f : 0.016f, 0.012f, 0.045f);
-            drawControllerEllipsoid(0.008f, 0.004f, 0.008f);
-            glPopMatrix();
-            glLineWidth(2.0f);
-            glColor4f(0.15f, 0.95f, 0.78f, 0.9f);
-            glBegin(GL_LINES);
-            glVertex3f(0.0f, 0.0f, 0.0f);
-            glVertex3f(0.0f, 0.0f, -15.0f);
-            glEnd();
-            glPopMatrix();
-        }
-        glPopMatrix();
-        glMatrixMode(GL_PROJECTION);
-        glPopMatrix();
-        glMatrixMode(GL_MODELVIEW);
-        glPopAttrib();
     }
 
     bool renderControllerOverlayEye(GLuint image, const Swapchain &swapchain, const XrView &view) {
@@ -1593,7 +2078,7 @@ private:
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        drawTrackedControllers(view);
+        drawRuntimeControllerModels(view);
         glPopAttrib();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         const GLenum glError = glGetError();
@@ -1636,7 +2121,7 @@ private:
         glVertex2f(1.0f, 1.0f);
         glVertex2f(-1.0f, 1.0f);
         glEnd();
-        drawTrackedControllers(view);
+        drawRuntimeControllerModels(view);
         glUseProgram(0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         const GLenum glError = glGetError();
@@ -1692,6 +2177,9 @@ private:
                     log(lastFrameFailure_);
                     return false;
                 }
+            } else if (event.type == XR_TYPE_EVENT_DATA_INTERACTION_RENDER_MODELS_CHANGED_EXT) {
+                runtimeControllerModelsDirty_ = true;
+                log("Steam Frame runtime controller model set changed; refreshing models");
             } else if (event.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
                 logInteractionProfiles();
             }
@@ -1733,6 +2221,7 @@ private:
     }
 
     void destroyOpenXr() {
+        if (outputSize_) outputSize_(0, 0);
         if (xrSession_ != XR_NULL_HANDLE) {
             if (sessionRunning_) {
                 xrRequestExitSession(xrSession_);
@@ -1742,6 +2231,7 @@ private:
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             }
+            destroyRuntimeControllerModels();
             for (auto &swapchain : swapchains_) {
                 if (swapchain.handle != XR_NULL_HANDLE) xrDestroySwapchain(swapchain.handle);
             }
@@ -1765,6 +2255,18 @@ private:
         destroyControllerActions();
         if (xrInstance_ != XR_NULL_HANDLE) xrDestroyInstance(xrInstance_);
         xrInstance_ = XR_NULL_HANDLE;
+        runtimeRenderModelsAvailable_ = false;
+        enumerateRenderModelIds_ = nullptr;
+        createRenderModel_ = nullptr;
+        destroyRenderModel_ = nullptr;
+        getRenderModelProperties_ = nullptr;
+        createRenderModelSpace_ = nullptr;
+        createRenderModelAsset_ = nullptr;
+        destroyRenderModelAsset_ = nullptr;
+        getRenderModelAssetData_ = nullptr;
+        getRenderModelAssetProperties_ = nullptr;
+        getRenderModelState_ = nullptr;
+        getRenderModelPosePath_ = nullptr;
     }
 
     void destroyControllerActions() {
@@ -1841,6 +2343,7 @@ private:
     LogCallback log_;
     InputCallback input_;
     PointerCallback pointer_;
+    OutputSizeCallback outputSize_;
     Display *display_ = nullptr;
     GLXFBConfig fbConfig_ = nullptr;
     Window window_ = 0;
@@ -1862,6 +2365,20 @@ private:
     std::array<XrSpace, 2> aimSpaces_{XR_NULL_HANDLE, XR_NULL_HANDLE};
     XrSessionState sessionState_ = XR_SESSION_STATE_UNKNOWN;
     bool sessionRunning_ = false;
+    bool runtimeRenderModelsAvailable_ = false;
+    bool runtimeControllerModelsDirty_ = true;
+    PFN_xrEnumerateInteractionRenderModelIdsEXT enumerateRenderModelIds_ = nullptr;
+    PFN_xrCreateRenderModelEXT createRenderModel_ = nullptr;
+    PFN_xrDestroyRenderModelEXT destroyRenderModel_ = nullptr;
+    PFN_xrGetRenderModelPropertiesEXT getRenderModelProperties_ = nullptr;
+    PFN_xrCreateRenderModelSpaceEXT createRenderModelSpace_ = nullptr;
+    PFN_xrCreateRenderModelAssetEXT createRenderModelAsset_ = nullptr;
+    PFN_xrDestroyRenderModelAssetEXT destroyRenderModelAsset_ = nullptr;
+    PFN_xrGetRenderModelAssetDataEXT getRenderModelAssetData_ = nullptr;
+    PFN_xrGetRenderModelAssetPropertiesEXT getRenderModelAssetProperties_ = nullptr;
+    PFN_xrGetRenderModelStateEXT getRenderModelState_ = nullptr;
+    PFN_xrGetRenderModelPoseTopLevelUserPathEXT getRenderModelPosePath_ = nullptr;
+    std::vector<RuntimeControllerModel> runtimeControllerModels_;
     std::vector<XrViewConfigurationView> viewConfig_;
     std::vector<Swapchain> swapchains_;
     Swapchain cinemaSwapchain_;
@@ -1882,11 +2399,16 @@ private:
     std::string initializeError_;
     std::string transitionError_;
     std::string lastFrameFailure_;
+    double lastFrameWaitMs_ = 0.0;
     bool initialized_ = false;
     bool stopping_ = false;
     std::atomic<bool> frameDirty_{true};
     std::atomic<uint64_t> videoFrameUpdateCount_{0};
     bool controllerSyncErrorLogged_ = false;
+    bool cursorValidityKnown_ = false;
+    bool lastCursorValid_ = false;
+    bool shouldRenderKnown_ = false;
+    bool lastShouldRender_ = false;
     std::array<bool, 2> controllerTracked_{false, false};
     std::array<bool, 2> controllerTrackingKnown_{false, false};
     std::array<XrPosef, 2> controllerPoses_{};
@@ -1902,10 +2424,6 @@ private:
     std::array<bool, 2> aimActionErrorLogged_{false, false};
     std::array<XrPath, 2> currentInteractionProfiles_{XR_NULL_PATH, XR_NULL_PATH};
     std::array<bool, 2> interactionProfileQueried_{false, false};
-    bool cursorValidityKnown_ = false;
-    bool lastCursorValid_ = false;
-    bool shouldRenderKnown_ = false;
-    bool lastShouldRender_ = false;
     bool configCursorValid_ = false;
     float cursorU_ = 0.5f;
     float cursorV_ = 0.5f;
@@ -1921,13 +2439,13 @@ OpenXrMpvRenderer::OpenXrMpvRenderer(std::unique_ptr<Impl> impl) : impl_(std::mo
 
 std::unique_ptr<OpenXrMpvRenderer> OpenXrMpvRenderer::create(
     mpv_handle *mpv, Window hostWindow, LogCallback log, InputCallback input,
-    PointerCallback pointer, std::string *error) {
+    PointerCallback pointer, OutputSizeCallback outputSize, std::string *error) {
     if (!mpv || hostWindow == 0) {
         if (error) *error = "OpenXR renderer requires an initialized mpv player and X11 host window";
         return nullptr;
     }
     auto impl = std::make_unique<Impl>(mpv, hostWindow, std::move(log),
-                                       std::move(input), std::move(pointer));
+                                       std::move(input), std::move(pointer), std::move(outputSize));
     if (!impl->start(error)) return nullptr;
     return std::unique_ptr<OpenXrMpvRenderer>(new OpenXrMpvRenderer(std::move(impl)));
 }

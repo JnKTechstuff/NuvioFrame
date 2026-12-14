@@ -37,9 +37,10 @@ public:
     using LogCallback = std::function<void(const std::string &)>;
     using InputCallback = std::function<void(const std::string &, double)>;
     using PointerCallback = std::function<void(double, double, bool)>;
+    using OutputSizeCallback = std::function<void(uint32_t, uint32_t)>;
     static std::unique_ptr<OpenXrMpvRenderer> create(
         mpv_handle *mpv, Window hostWindow, LogCallback log, InputCallback input,
-        PointerCallback pointer, std::string *error);
+        PointerCallback pointer, OutputSizeCallback outputSize, std::string *error);
     ~OpenXrMpvRenderer();
 
     OpenXrMpvRenderer(const OpenXrMpvRenderer &) = delete;

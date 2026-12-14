@@ -723,6 +723,8 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     if (linuxVrBridgeEnabled) {
         inputs.file(linuxOpenXrRendererSource)
         inputs.file(linuxOpenXrRendererHeader)
+        inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/openxr_render_model_compat.h"))
+        inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/vendor/cgltf.h"))
     }
     inputs.property("cpuFlags", linuxPlayerBridgeCpuFlags)
     outputs.file(linuxPlayerBridgeOutputFile)

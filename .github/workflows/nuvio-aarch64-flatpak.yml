@@ -1,5 +1,5 @@
 name: NuvioFrame Steam Frame VR Flatpak
-run-name: NuvioFrame - ${{ inputs.version || '0.01.5' }} - VR Testing - Build ${{ github.run_number }}
+run-name: NuvioFrame - ${{ inputs.version || '0.01.5' }} - VR Testing
 
 concurrency:
   group: nuvio-arm64-active
@@ -215,7 +215,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || format('vr-testing-{0}-build-{1}', inputs.version || '0.01.5', github.run_number) }}
-          name: ${{ inputs.release_name || format('NuvioFrame - {0} - VR Testing - Build {1}', inputs.version || '0.01.5', github.run_number) }}
+          name: ${{ inputs.release_name || format('NuvioFrame - {0} - VR Testing', inputs.version || '0.01.5') }}
           target_commitish: ${{ github.sha }}
           prerelease: true
           body: |

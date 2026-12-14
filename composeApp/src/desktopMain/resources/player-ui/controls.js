@@ -4765,6 +4765,9 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   target.dispatchEvent(new MouseEvent("mousemove", base));
   if (!click) return;
   const range = target.closest('input[type="range"]');
+  const button = target.closest("button");
+  const targetKind = range ? 2 : button ? 1 : target.closest("#seek, .progress, .volume-control, [data-command], a") ? 3 : 0;
+  send("vrPointerTarget", targetKind);
   if (range) {
     const rect = range.getBoundingClientRect();
     if (rect.width <= 0) return;
@@ -4784,7 +4787,6 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
     }
     return;
   }
-  const button = target.closest("button");
   if (button) {
     const pointerOptions = { ...base, buttons: 1 };
     button.dispatchEvent(new PointerEvent("pointerdown", pointerOptions));
@@ -4792,5 +4794,9 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
     button.click();
     return;
   }
+  // Seek bars and other custom controls depend on a pointer press/release
+  // sequence. A synthetic click alone does not activate their handlers.
+  target.dispatchEvent(new PointerEvent("pointerdown", { ...base, buttons: 1 }));
+  target.dispatchEvent(new PointerEvent("pointerup", base));
   target.dispatchEvent(new MouseEvent("click", { ...base, detail: 1 }));
 };

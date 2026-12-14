@@ -77,6 +77,8 @@ struct Player {
     std::mutex vrMutex;
     Window vrHostWindow = 0;
     bool steamVrLogsCollected = false;
+    std::atomic<int> vrOverlayWidth{0};
+    std::atomic<int> vrOverlayHeight{0};
 #endif
     std::thread eventThread;
     std::atomic<bool> running{false};
@@ -268,6 +270,9 @@ struct VrPointerCall {
     bool click;
 };
 
+void wakeSnapshots(Player *player);
+void releaseSnapshots(Player *player);
+
 gboolean vrPointerTrampoline(gpointer data) {
     std::unique_ptr<VrPointerCall> call(static_cast<VrPointerCall *>(data));
     if (!playerAlive(call->player) || !call->player->webview) return G_SOURCE_REMOVE;
@@ -285,6 +290,36 @@ void dispatchVrPointer(Player *player, double x, double y, bool click) {
     auto *call = new VrPointerCall{player, x, y, click};
     g_main_context_invoke(nullptr, vrPointerTrampoline, call);
 }
+
+#if defined(__aarch64__)
+gboolean refreshVrOverlayGeometry(gpointer data) {
+    auto *player = static_cast<Player *>(data);
+    if (!playerAlive(player) || !player->mpv) return G_SOURCE_REMOVE;
+    if (player->overlayPushed) {
+        const char *remove[] = {"overlay-remove", "0", nullptr};
+        mpv_command(player->mpv, remove);
+        player->overlayPushed = false;
+        releaseSnapshots(player);
+    }
+    player->snapStill = 0;
+    player->snapSkip = 0;
+    wakeSnapshots(player);
+    NUVIO_LOG("VR controls overlay geometry refreshed target=%dx%d",
+              player->vrOverlayWidth.load(std::memory_order_relaxed),
+              player->vrOverlayHeight.load(std::memory_order_relaxed));
+    return G_SOURCE_REMOVE;
+}
+
+void setVrOverlayTargetSize(Player *player, uint32_t width, uint32_t height) {
+    if (!player) return;
+    const int newWidth = static_cast<int>(width);
+    const int newHeight = static_cast<int>(height);
+    const int oldWidth = player->vrOverlayWidth.exchange(newWidth, std::memory_order_relaxed);
+    const int oldHeight = player->vrOverlayHeight.exchange(newHeight, std::memory_order_relaxed);
+    if (oldWidth == newWidth && oldHeight == newHeight) return;
+    if (gGtkReady.load()) g_main_context_invoke(nullptr, refreshVrOverlayGeometry, player);
+}
+#endif
 
 // Run fn on the GTK thread and block until it completes.
 struct SyncCall {
@@ -637,6 +672,10 @@ void onPlayerMessage(WebKitUserContentManager *, WebKitJavascriptResult *js, gpo
                 player->ended.store(false);
             }
             mpvSetFlag(player->mpv, "pause", !shouldPlay);
+        } else if (strcmp(type, "vrPointerTarget") == 0) {
+            const char *target = value == 1 ? "button" : value == 2 ? "range" :
+                                 value == 3 ? "custom-control" : "other";
+            NUVIO_LOG("VR pointer click target=%s", target);
         } else if (strncmp(type, "keyboard", 8) == 0) {
             // Keyboard shortcuts (page keydown, real X focus): the page renders
             // its feedback toast without revealing the chrome, so neither latch
@@ -790,6 +829,14 @@ void presentOverlaySurface(Player *player, cairo_surface_t *surf) {
             displayH = wa.height;
         }
     }
+#if defined(__aarch64__)
+    const int vrWidth = player->vrOverlayWidth.load(std::memory_order_relaxed);
+    const int vrHeight = player->vrOverlayHeight.load(std::memory_order_relaxed);
+    if (vrWidth > 0 && vrHeight > 0) {
+        displayW = vrWidth;
+        displayH = vrHeight;
+    }
+#endif
     cairo_surface_flush(surf);
     cairo_surface_t *cur = player->snapSurf;
     if (cur && player->overlayPushed &&
@@ -1672,7 +1719,7 @@ gboolean createWebviewOnGtk(gpointer data) {
     player->hostXid = s->hostXid;
     g_signal_connect(win, "destroy", G_CALLBACK(onOverlayDestroyed), player);
     player->updateTimer = g_timeout_add(200, pushPlayerUpdate, player);
-    player->compositeTimer = g_timeout_add(33, compositeTick, player);  // ~30fps when active
+    player->compositeTimer = g_timeout_add(16, compositeTick, player);  // ~60fps while controls are changing
 
     // Grab the keyboard for the page from the start (macOS grabs first-responder
     // at creation, Windows MoveFocus()es on controller setup) — the page's own
@@ -3389,6 +3436,9 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
             },
             [p](double x, double y, bool click) {
                 dispatchVrPointer(p, x, y, click);
+            },
+            [p](uint32_t width, uint32_t height) {
+                setVrOverlayTargetSize(p, width, height);
             }, rendererError);
     };
     auto keepFlatRendererIfNeeded = [&]() {
