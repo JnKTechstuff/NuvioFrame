@@ -31,6 +31,9 @@ These notes summarize user-supplied headset logs and reports. They are observati
 ## `steamframe-hwdec (3).log` build identity
 
 - User confirmed this test used build 0.01.8. However, the log reports `cinema-overlay=enabled` and a 3408×1704 cinema swapchain; build 106 source should report opaque environment blend and a cinema surface capped at 2048.
+- The log repeatedly reported zero interaction render models at session start, then exactly one model for `/user/hand/right`; the active interaction profile was also right-hand-only while the left path remained `none`. This explains missing/incomplete controller visuals more directly than assuming the runtime's system overlay was expected to appear in the app.
+- Input diagnostics show the right trigger activated and generated VR-control clicks, and pointer rays alternated between hit and miss. No UI-target/WebView click dispatch was logged, so this build does not prove a controller click reached an actual UI control.
+- Renderer health was consistently poor during cinema playback: typical XR work averaged about 27–39 ms per frame, with a 1.11 s maximum stall. Playback logged audio/video desynchronization, 37–38 dropped video frames, and zero decoder drops. Hardware decode was active (`v4l2m2m-copy`); investigate XR render/transfer pacing and frame stalls rather than labeling this software decode.
 - Keep this as a package identity mismatch until the app/native-library fingerprints identify the installed bits; do not diagnose permanent passthrough from this log alone.
 - Build 106 Actions logs confirm the ARM64 renderer compile and Flatpak packaging both ran successfully. The app version and loaded native-library contents therefore disagree; investigate which installed/package resource is actually loaded before treating this as a renderer regression.
 - Startup now logs app version, native-library source/path, SHA-256, and native compile timestamp/architecture to make the next package identity conclusive.
@@ -43,6 +46,15 @@ These notes summarize user-supplied headset logs and reports. They are observati
 - Build 109 (`0.01.11`, commit `c328e7d`) completed successfully and uploaded the ARM64 Flatpak artifact. It includes the binding, rendering-cadence, pose-diagnostic, and opaque-blend changes above; no headset result exists yet for this build.
 - Khronos documentation confirms runtime interaction models are assets the application renders, not SteamVR's compositor controller overlay. Current implementation submits its own alpha projection layer containing SteamVR-provided model assets; compare visually on device before changing the approach.
 - FramePlayerX's current documented pipeline uses Vulkan and decoder buffers directly, with unchanged content not redrawn. NuvioFrame's mpv/OpenGL path remains a potential performance architecture gap; do not infer root cause without frame/render timing from a current-build headset log.
+
+## `steamframe-hwdec (4).log` follow-up
+
+- Passthrough is fixed: this run logged opaque environment blending, leaving passthrough to SteamVR.
+- The runtime loaded one Steam Frame model, for the right hand only, and submitted its alpha projection layer. The user still saw no controller models. Right-hand aim tracking and trigger presses worked, but no pointer click queue, WebView dispatch, or DOM-target events were present in the log.
+- A concrete surface-size mismatch is present: decoded video is 1920×1080, while the cinema swapchain is 2048×1024 (2:1). The supplied media dimensions are stale or defaulted when VR is enabled; use mpv's active `video-params/w`, `video-params/h`, and display aspect so the cinema surface, UI, and pointer share the actual geometry.
+- Rendering remains too slow: OpenXR work averaged 22–23 ms in early intervals and 9–12 ms later, with a 1.15 s maximum stall; playback reached 68 dropped frames and reported A/V desynchronization. Hardware decoding remained active (`v4l2m2m-copy`) with zero decoder drops. Eye swapchains at 3408×3408 are far above the 1080p source workload; cap native render targets and measure again.
+- GitHub Actions build 110 (0.01.12) succeeded and uploaded a Flatpak artifact, but its prerelease step was skipped because `publish_release` was unchecked. The next workflow revision removes that opt-out and always attaches the direct `.flatpak` to a prerelease after a successful build.
+- The next VR revision will size Cinema from mpv's live pixel dimensions and display aspect, reduce each 3408×3408 eye render target to 2048×2048, render the pointer reticle with isolated OpenGL state, accept aim/clicks from either hand, deduplicate overlapping trigger-click and analog actions, and record click queue → WebView → DOM-target results in the main log.
 
 ## Current user-reported issues to validate
 

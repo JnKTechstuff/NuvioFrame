@@ -70,6 +70,8 @@ constexpr double kMaxVolumePercent = 200.0;
 constexpr uint64_t kOverlayReplyTag = 0x6f766c79;  // 'ovly': overlay-add reply_userdata (high 32 bits)
 constexpr int kDirtyReportedSnapSkipTicks = 90;
 
+void appendHardwareDiagnosticLine(const char *level, const std::string &prefix, const std::string &text);
+
 struct Player {
     mpv_handle *mpv = nullptr;
 #if defined(__aarch64__)
@@ -275,25 +277,66 @@ void releaseSnapshots(Player *player);
 
 gboolean vrPointerTrampoline(gpointer data) {
     std::unique_ptr<VrPointerCall> call(static_cast<VrPointerCall *>(data));
-    if (!playerAlive(call->player) || !call->player->webview) return G_SOURCE_REMOVE;
-    if (call->click) {
-        NUVIO_ERR("VR pointer click dispatched x=%.3f y=%.3f webview=%dx%d",
-                  call->x, call->y,
-                  gtk_widget_get_allocated_width(GTK_WIDGET(call->player->webview)),
-                  gtk_widget_get_allocated_height(GTK_WIDGET(call->player->webview)));
+    if (!playerAlive(call->player)) {
+        if (call->click) appendHardwareDiagnosticLine("warn", "nuvio-vr",
+            "event=UI_POINTER_DISPATCH_DROPPED reason=player-not-alive");
+        return G_SOURCE_REMOVE;
     }
-    char script[160];
+    if (!call->player->webview) {
+        if (call->click) appendHardwareDiagnosticLine("warn", "nuvio-vr",
+            "event=UI_POINTER_DISPATCH_DROPPED reason=webview-missing");
+        return G_SOURCE_REMOVE;
+    }
+    if (call->click) {
+        appendHardwareDiagnosticLine("info", "nuvio-vr",
+            "event=UI_POINTER_WEBVIEW_DISPATCH x=" + std::to_string(call->x) +
+            " y=" + std::to_string(call->y) + " webview=" +
+            std::to_string(gtk_widget_get_allocated_width(GTK_WIDGET(call->player->webview))) +
+            "x" + std::to_string(gtk_widget_get_allocated_height(GTK_WIDGET(call->player->webview))));
+    }
+    char script[256];
     std::snprintf(script, sizeof(script),
-                  "window.playerVrPointer&&window.playerVrPointer(%.6f,%.6f,%s)",
+                  "(function(){if(!window.playerVrPointer)return 'handler-missing';"
+                  "return window.playerVrPointer(%.6f,%.6f,%s);})()",
                   std::clamp(call->x, 0.0, 1.0), std::clamp(call->y, 0.0, 1.0),
                   call->click ? "true" : "false");
-    evalJs(call->player->webview, script);
+    if (call->click) {
+        webkit_web_view_evaluate_javascript(call->player->webview, script, -1, nullptr,
+            nullptr, nullptr, [](GObject *source, GAsyncResult *result, gpointer) {
+                GError *error = nullptr;
+                JSCValue *value = webkit_web_view_evaluate_javascript_finish(
+                    WEBKIT_WEB_VIEW(source), result, &error);
+                if (error) {
+                    appendHardwareDiagnosticLine("error", "nuvio-vr",
+                        "event=UI_POINTER_EVAL_FAILED error=" + std::string(error->message));
+                    g_error_free(error);
+                } else if (value) {
+                    char *target = jsc_value_to_string(value);
+                    appendHardwareDiagnosticLine("info", "nuvio-vr",
+                        "event=UI_POINTER_EVAL_COMPLETE target=" +
+                        std::string(target ? target : "unknown"));
+                    g_free(target);
+                }
+                if (value) g_object_unref(value);
+            }, nullptr);
+    } else {
+        evalJs(call->player->webview, script);
+    }
     return G_SOURCE_REMOVE;
 }
 
 void dispatchVrPointer(Player *player, double x, double y, bool click) {
-    if (!player || !gGtkReady.load()) return;
-    if (click) NUVIO_ERR("VR pointer click queued x=%.3f y=%.3f", x, y);
+    if (!player) return;
+    if (!gGtkReady.load()) {
+        if (click) appendHardwareDiagnosticLine("warn", "nuvio-vr",
+            "event=UI_POINTER_CLICK_DROPPED reason=gtk-not-ready");
+        return;
+    }
+    if (click) {
+        appendHardwareDiagnosticLine("info", "nuvio-vr",
+            "event=UI_POINTER_CLICK_QUEUED x=" + std::to_string(x) +
+            " y=" + std::to_string(y));
+    }
     auto *call = new VrPointerCall{player, x, y, click};
     g_main_context_invoke(nullptr, vrPointerTrampoline, call);
 }
@@ -682,7 +725,9 @@ void onPlayerMessage(WebKitUserContentManager *, WebKitJavascriptResult *js, gpo
         } else if (strcmp(type, "vrPointerTarget") == 0) {
             const char *target = value < 0 ? "missing" : value == 1 ? "button" :
                                  value == 2 ? "range" : value == 3 ? "custom-control" : "other";
-            NUVIO_ERR("VR pointer click target=%s", target);
+            appendHardwareDiagnosticLine("info", "nuvio-vr",
+                "event=UI_POINTER_DOM_TARGET target=" + std::string(target) +
+                " value=" + std::to_string(value));
         } else if (strncmp(type, "keyboard", 8) == 0) {
             // Keyboard shortcuts (page keydown, real X focus): the page renders
             // its feedback toast without revealing the chrome, so neither latch
@@ -3422,7 +3467,7 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
                                               jint videoWidth, jint videoHeight) {
 #if defined(__aarch64__)
     Player *p = asPlayer(handle);
-    if (!p) return JNI_FALSE;
+    if (!p || !p->mpv) return JNI_FALSE;
     if (mode < 0 || mode > 2 || projection < 0 || projection > 3 || stereo < 0 || stereo > 4 ||
         !std::isfinite(distance) || !std::isfinite(width) || !std::isfinite(height) ||
         !std::isfinite(yaw) || videoWidth <= 0 || videoHeight <= 0) return JNI_FALSE;
@@ -3435,8 +3480,24 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
     config.widthMeters = width;
     config.verticalOffsetMeters = height;
     config.yawRadians = yaw;
-    config.videoWidth = videoWidth;
-    config.videoHeight = videoHeight;
+    const int64_t actualVideoWidth = mpvGetInt(p->mpv, "video-params/w");
+    const int64_t actualVideoHeight = mpvGetInt(p->mpv, "video-params/h");
+    const bool actualVideoSizeValid = actualVideoWidth > 0 && actualVideoHeight > 0 &&
+        actualVideoWidth <= std::numeric_limits<int>::max() &&
+        actualVideoHeight <= std::numeric_limits<int>::max();
+    config.videoWidth = actualVideoSizeValid ? static_cast<int>(actualVideoWidth) : videoWidth;
+    config.videoHeight = actualVideoSizeValid ? static_cast<int>(actualVideoHeight) : videoHeight;
+    const double actualVideoAspect = mpvGetDouble(p->mpv, "video-params/aspect");
+    config.videoAspect = actualVideoSizeValid && std::isfinite(actualVideoAspect) && actualVideoAspect > 0.0
+        ? static_cast<float>(actualVideoAspect)
+        : static_cast<float>(config.videoWidth) / static_cast<float>(config.videoHeight);
+    appendHardwareDiagnosticLine("info", "nuvio-vr",
+        "event=SOURCE_SIZE selected=" + std::to_string(config.videoWidth) + "x" +
+        std::to_string(config.videoHeight) + " mpv=" +
+        std::to_string(actualVideoSizeValid ? actualVideoWidth : 0) + "x" +
+        std::to_string(actualVideoSizeValid ? actualVideoHeight : 0) + " requested=" +
+        std::to_string(videoWidth) + "x" + std::to_string(videoHeight) +
+        " display-aspect=" + std::to_string(config.videoAspect));
     std::string error;
     auto createRenderer = [p](std::string *rendererError) {
         return nuvio::OpenXrMpvRenderer::create(

@@ -40,6 +40,7 @@ namespace {
 constexpr int kMaxSourceTextureDimension = 4096;
 constexpr int64_t kMaxSourceTexturePixels = 16 * 1024 * 1024;
 constexpr int64_t kGlRgba8 = 0x8058;
+constexpr uint32_t kMaxOpenXrEyeDimension = 2048;
 
 void *getGlProc(void *, const char *name) {
     return reinterpret_cast<void *>(glXGetProcAddressARB(
@@ -908,8 +909,10 @@ private:
             if (error) *error = "OpenXR cinema swapchain requested before session setup";
             return false;
         }
-        const double aspect = static_cast<double>(config.videoWidth) /
-                              static_cast<double>(std::max(1, config.videoHeight));
+        const double aspect = std::isfinite(config.videoAspect) && config.videoAspect > 0.0f
+            ? config.videoAspect
+            : static_cast<double>(config.videoWidth) /
+              static_cast<double>(std::max(1, config.videoHeight));
         const auto &view = viewConfig_.front();
         const uint32_t maxWidth = view.maxImageRectWidth ? view.maxImageRectWidth
                                                         : view.recommendedImageRectWidth;
@@ -1020,8 +1023,12 @@ private:
         swapchains_.resize(viewCount);
         for (uint32_t eye = 0; eye < viewCount; ++eye) {
             auto &swapchain = swapchains_[eye];
-            swapchain.width = viewConfig_[eye].recommendedImageRectWidth;
-            swapchain.height = viewConfig_[eye].recommendedImageRectHeight;
+            const uint32_t recommendedWidth = viewConfig_[eye].recommendedImageRectWidth;
+            const uint32_t recommendedHeight = viewConfig_[eye].recommendedImageRectHeight;
+            const float renderScale = std::min(1.0f, static_cast<float>(kMaxOpenXrEyeDimension) /
+                static_cast<float>(std::max(recommendedWidth, recommendedHeight)));
+            swapchain.width = std::max(1u, static_cast<uint32_t>(std::lround(recommendedWidth * renderScale)));
+            swapchain.height = std::max(1u, static_cast<uint32_t>(std::lround(recommendedHeight * renderScale)));
             XrSwapchainCreateInfo createInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
             createInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
             createInfo.format = format;
@@ -1056,6 +1063,10 @@ private:
                 return result;
             }
         }
+        log("OpenXR eye swapchains=" + std::to_string(swapchains_[0].width) + "x" +
+            std::to_string(swapchains_[0].height) + " per eye; runtime recommended=" +
+            std::to_string(viewConfig_[0].recommendedImageRectWidth) + "x" +
+            std::to_string(viewConfig_[0].recommendedImageRectHeight));
         controllerSwapchains_.resize(viewCount);
         for (uint32_t eye = 0; eye < viewCount; ++eye) {
             auto &swapchain = controllerSwapchains_[eye];
@@ -1239,8 +1250,9 @@ private:
                 -std::cos(config.yawRadians) * config.distanceMeters};
             quadLayer.pose.orientation = {0.0f, std::sin(config.yawRadians * 0.5f),
                                           0.0f, std::cos(config.yawRadians * 0.5f)};
-            const float videoAspect = static_cast<float>(config.videoWidth) /
-                                      static_cast<float>(config.videoHeight);
+            const float videoAspect = std::isfinite(config.videoAspect) && config.videoAspect > 0.0f
+                ? config.videoAspect
+                : static_cast<float>(config.videoWidth) / static_cast<float>(config.videoHeight);
             quadLayer.size = {config.widthMeters, config.widthMeters / videoAspect};
             layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&quadLayer));
             const bool hasVisibleRuntimeModel = std::any_of(runtimeControllerModels_.begin(),
@@ -1409,6 +1421,10 @@ private:
         configCursorValid_ = false;
         controllerAimValid_ = false;
         if (actionSet_ == XR_NULL_HANDLE || xrSession_ == XR_NULL_HANDLE) return;
+        std::array<bool, 2> handCursorValid{false, false};
+        std::array<float, 2> handCursorU{0.5f, 0.5f};
+        std::array<float, 2> handCursorV{0.5f, 0.5f};
+        std::array<XrVector3f, 2> handAimDirections{};
         XrActiveActionSet active{actionSet_, XR_NULL_PATH};
         XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
         sync.countActiveActionSets = 1;
@@ -1448,25 +1464,29 @@ private:
             } else if (XR_SUCCEEDED(selectResult)) {
                 selectActionErrorLogged_[hand] = false;
             }
-            if (selectActive && selectState.changedSinceLastSync && selectState.currentState) {
-                if (hand == 1) rightSelectPressed = true;
-                else leftSelectPressed = true;
-            }
+            const bool selectPressed = selectActive && selectState.currentState;
             XrActionStateGetInfo triggerInfo{XR_TYPE_ACTION_STATE_GET_INFO};
             triggerInfo.action = triggerAction_;
             triggerInfo.subactionPath = handPaths_[hand];
             XrActionStateFloat triggerState{XR_TYPE_ACTION_STATE_FLOAT};
             const XrResult triggerResult = xrGetActionStateFloat(xrSession_, &triggerInfo, &triggerState);
             const bool triggerActive = XR_SUCCEEDED(triggerResult) && triggerState.isActive;
-            if (triggerActive && triggerState.currentState >= 0.65f && !triggerDown_[hand]) {
+            const bool analogPressed = triggerActive && triggerState.currentState >= 0.65f;
+            const bool controllerPressed = selectPressed || analogPressed;
+            const bool pressEdge = controllerPressed && !controllerClickDown_[hand];
+            if (controllerPressed) controllerClickDown_[hand] = true;
+            else if (!selectActive || !selectState.currentState) {
+                if (!triggerActive || triggerState.currentState < 0.45f) controllerClickDown_[hand] = false;
+            }
+            if (pressEdge) {
                 if (hand == 1) rightSelectPressed = true;
                 else leftSelectPressed = true;
-                log(std::string("Steam Frame controller trigger pressed hand=") +
-                    (hand == 0 ? "left" : "right") + " value=" +
-                    std::to_string(triggerState.currentState));
+                log(std::string("Steam Frame controller select pressed hand=") +
+                    (hand == 0 ? "left" : "right") + " source=" +
+                    (selectPressed && analogPressed ? "click+analog" :
+                     selectPressed ? "click" : "analog") + " value=" +
+                    std::to_string(triggerActive ? triggerState.currentState : 0.0f));
             }
-            if (triggerActive) triggerDown_[hand] = triggerState.currentState >= 0.45f;
-            else triggerDown_[hand] = false;
             if (!triggerActionKnown_[hand] || triggerActive != triggerActionActive_[hand]) {
                 triggerActionKnown_[hand] = true;
                 triggerActionActive_[hand] = triggerActive;
@@ -1517,20 +1537,30 @@ private:
             }
             setControllerTracking(hand, true);
             controllerPoses_[hand] = location.pose;
-            if (hand == 1) {
-                const auto &q = location.pose.orientation;
-                controllerAimDirection_ = {
-                    -2.0f * (q.x * q.z + q.w * q.y),
-                    -2.0f * (q.y * q.z - q.w * q.x),
-                    -(1.0f - 2.0f * (q.x * q.x + q.y * q.y)),
-                };
-                controllerAimValid_ = true;
+            const auto &q = location.pose.orientation;
+            handAimDirections[hand] = {
+                -2.0f * (q.x * q.z + q.w * q.y),
+                -2.0f * (q.y * q.z - q.w * q.x),
+                -(1.0f - 2.0f * (q.x * q.x + q.y * q.y)),
+            };
+            if (config.mode == VrDisplayMode::Cinema) {
+                handCursorValid[hand] = updateCinemaCursor(location.pose, config,
+                    handCursorU[hand], handCursorV[hand]);
+            } else if (config.mode == VrDisplayMode::Immersive) {
+                handCursorValid[hand] = updateImmersiveCursor(handAimDirections[hand], config,
+                    handCursorU[hand], handCursorV[hand]);
             }
-            if (hand == 1 && config.mode == VrDisplayMode::Cinema) {
-                updateCinemaCursor(location.pose, config);
-            } else if (hand == 1 && config.mode == VrDisplayMode::Immersive) {
-                updateImmersiveCursor(config);
-            }
+        }
+        const size_t preferredAimHand = controllerTracked_[1] ? 1u : controllerTracked_[0] ? 0u : 2u;
+        if (preferredAimHand < handPaths_.size()) {
+            controllerAimDirection_ = handAimDirections[preferredAimHand];
+            controllerAimValid_ = true;
+        }
+        const size_t pointerHand = handCursorValid[1] ? 1u : handCursorValid[0] ? 0u : 2u;
+        configCursorValid_ = pointerHand < handPaths_.size();
+        if (configCursorValid_) {
+            cursorU_ = handCursorU[pointerHand];
+            cursorV_ = handCursorV[pointerHand];
         }
         if (!cursorValidityKnown_ || lastCursorValid_ != configCursorValid_) {
             cursorValidityKnown_ = true;
@@ -1538,13 +1568,14 @@ private:
             log(std::string("Steam Frame controller pointer target=") +
                 (configCursorValid_ ? "hit" : "miss") +
                 " mode=" + std::to_string(static_cast<int>(config.mode)) +
+                (configCursorValid_ ? " hand=" + std::string(pointerHand == 0 ? "left" : "right") : "") +
                 (configCursorValid_ ? " u=" + std::to_string(cursorU_) +
                                       " v=" + std::to_string(cursorV_) : ""));
         }
         if (rightSelectPressed) {
-            if (config.mode != VrDisplayMode::Flat && configCursorValid_ && pointer_) {
+            if (config.mode != VrDisplayMode::Flat && handCursorValid[1] && pointer_) {
                 log("Steam Frame right trigger clicked VR controls");
-                pointer_(cursorU_, cursorV_, true);
+                pointer_(handCursorU[1], handCursorV[1], true);
             } else {
                 int paused = 0;
                 if (mpv_get_property(mpv_, "pause", MPV_FORMAT_FLAG, &paused) >= 0) {
@@ -1555,9 +1586,14 @@ private:
                 }
             }
         }
-        if (leftSelectPressed && input_) {
-            log("Steam Frame left trigger requested seek back");
-            input_("seekBack", 0.0);
+        if (leftSelectPressed) {
+            if (config.mode != VrDisplayMode::Flat && handCursorValid[0] && pointer_) {
+                log("Steam Frame left trigger clicked VR controls");
+                pointer_(handCursorU[0], handCursorV[0], true);
+            } else if (input_) {
+                log("Steam Frame left trigger requested seek back");
+                input_("seekBack", 0.0);
+            }
         }
         if (config.mode != VrDisplayMode::Flat && configCursorValid_ && pointer_) {
             const auto now = std::chrono::steady_clock::now();
@@ -2061,7 +2097,8 @@ private:
         }
     }
 
-    void updateCinemaCursor(const XrPosef &aim, const VrPlaybackConfig &config) {
+    bool updateCinemaCursor(const XrPosef &aim, const VrPlaybackConfig &config,
+                            float &cursorU, float &cursorV) const {
         // The panel pose is rotated by yawRadians. Transform world-space
         // controller coordinates into that panel's local frame with the full
         // inverse yaw; using the quaternion half-angle shifts the ray and
@@ -2083,22 +2120,24 @@ private:
         const float localDirX = c * dirX - s * dirZ;
         const float localDirY = dirY;
         const float localDirZ = s * dirX + c * dirZ;
-        if (localDirZ >= -0.001f) return;
+        if (localDirZ >= -0.001f) return false;
         const float distance = -originZ / localDirZ;
-        if (distance <= 0.0f) return;
+        if (distance <= 0.0f) return false;
         const float x = originX + distance * localDirX;
         const float y = originY + distance * localDirY;
-        const float height = config.widthMeters * static_cast<float>(config.videoHeight) /
-                             static_cast<float>(std::max(1, config.videoWidth));
-        if (std::abs(x) > config.widthMeters * 0.5f || std::abs(y) > height * 0.5f) return;
-        cursorU_ = 0.5f + x / config.widthMeters;
-        cursorV_ = 0.5f - y / height;
-        configCursorValid_ = true;
+        const float videoAspect = std::isfinite(config.videoAspect) && config.videoAspect > 0.0f
+            ? config.videoAspect
+            : static_cast<float>(config.videoWidth) / static_cast<float>(std::max(1, config.videoHeight));
+        const float height = config.widthMeters / videoAspect;
+        if (std::abs(x) > config.widthMeters * 0.5f || std::abs(y) > height * 0.5f) return false;
+        cursorU = 0.5f + x / config.widthMeters;
+        cursorV = 0.5f - y / height;
+        return true;
     }
 
-    void updateImmersiveCursor(const VrPlaybackConfig &config) {
+    bool updateImmersiveCursor(const XrVector3f &direction, const VrPlaybackConfig &config,
+                               float &cursorU, float &cursorV) const {
         const float cy = std::cos(config.yawRadians), sy = std::sin(config.yawRadians);
-        const auto &direction = controllerAimDirection_;
         const float x = cy * direction.x + sy * direction.z;
         const float y = direction.y;
         const float z = -sy * direction.x + cy * direction.z;
@@ -2106,7 +2145,7 @@ private:
         if (config.projection == VrProjectionType::Fisheye) {
             const float theta = std::acos(std::clamp(-z, -1.0f, 1.0f));
             const float radius = theta / 1.57079632679f;
-            if (radius > 1.0f) return;
+            if (radius > 1.0f) return false;
             const float azimuth = std::atan2(y, x);
             u += radius * std::cos(azimuth) * 0.5f;
             // OpenGL video UVs grow upward; the controls WebView's pointer
@@ -2115,7 +2154,7 @@ private:
         } else {
             const float longitude = std::atan2(x, -z);
             if (config.projection == VrProjectionType::Equirect180 &&
-                std::abs(longitude) > 1.57079632679f) return;
+                std::abs(longitude) > 1.57079632679f) return false;
             const float span = config.projection == VrProjectionType::Equirect180
                 ? 3.14159265359f : 6.28318530718f;
             u = longitude / span + 0.5f;
@@ -2129,22 +2168,54 @@ private:
             const bool leftEyeTop = config.stereo == VrStereoLayout::TopBottom;
             v = leftEyeTop ? v * 0.5f : 0.5f + v * 0.5f;
         }
-        cursorU_ = u;
-        cursorV_ = v;
-        configCursorValid_ = true;
+        cursorU = u;
+        cursorV = v;
+        return true;
     }
 
     void drawControllerCursor(uint32_t width, uint32_t height) {
-        const int x = static_cast<int>(cursorU_ * static_cast<float>(width));
-        const int y = static_cast<int>((1.0f - cursorV_) * static_cast<float>(height));
-        constexpr int arm = 14, thickness = 3;
-        glEnable(GL_SCISSOR_TEST);
-        glClearColor(0.15f, 0.95f, 0.75f, 1.0f);
-        glScissor(x - arm, y - thickness / 2, arm * 2, thickness);
-        glClear(GL_COLOR_BUFFER_BIT);
-        glScissor(x - thickness / 2, y - arm, thickness, arm * 2);
-        glClear(GL_COLOR_BUFFER_BIT);
+        if (width == 0 || height == 0) return;
+        const int x = std::clamp(static_cast<int>(cursorU_ * static_cast<float>(width)), 0,
+                                 static_cast<int>(width) - 1);
+        const int y = std::clamp(static_cast<int>((1.0f - cursorV_) * static_cast<float>(height)), 0,
+                                 static_cast<int>(height) - 1);
+        constexpr int arm = 24, thickness = 5, border = 3;
+        glPushAttrib(GL_ALL_ATTRIB_BITS);
+        glDisable(GL_TEXTURE_2D);
+        glDisable(GL_ALPHA_TEST);
+        glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadIdentity();
+        glOrtho(0.0, width, 0.0, height, -1.0, 1.0);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        auto drawBar = [](float x0, float y0, float x1, float y1, float halfWidth) {
+            glBegin(GL_QUADS);
+            glVertex2f(x0 - halfWidth, y0 - halfWidth);
+            glVertex2f(x1 + halfWidth, y0 - halfWidth);
+            glVertex2f(x1 + halfWidth, y1 + halfWidth);
+            glVertex2f(x0 - halfWidth, y1 + halfWidth);
+            glEnd();
+        };
+        glColor4f(0.0f, 0.0f, 0.0f, 1.0f);
+        drawBar(static_cast<float>(x - arm), static_cast<float>(y),
+                static_cast<float>(x + arm), static_cast<float>(y), thickness * 0.5f + border);
+        drawBar(static_cast<float>(x), static_cast<float>(y - arm),
+                static_cast<float>(x), static_cast<float>(y + arm), thickness * 0.5f + border);
+        glColor4f(0.15f, 0.95f, 0.75f, 1.0f);
+        drawBar(static_cast<float>(x - arm), static_cast<float>(y),
+                static_cast<float>(x + arm), static_cast<float>(y), thickness * 0.5f);
+        drawBar(static_cast<float>(x), static_cast<float>(y - arm),
+                static_cast<float>(x), static_cast<float>(y + arm), thickness * 0.5f);
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glPopAttrib();
     }
 
     bool renderMpvToVideoTexture(bool *frameRendered) {
@@ -2221,9 +2292,13 @@ private:
             return false;
         }
         glViewport(0, 0, static_cast<GLsizei>(swapchain.width), static_cast<GLsizei>(swapchain.height));
-        glPushAttrib(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);
+        glPushAttrib(GL_ALL_ATTRIB_BITS);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
+        glDisable(GL_ALPHA_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_DEPTH_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -2431,7 +2506,7 @@ private:
         aimAction_ = XR_NULL_HANDLE;
         actionSet_ = XR_NULL_HANDLE;
         triggerActionKnown_.fill(false);
-        triggerDown_.fill(false);
+        controllerClickDown_.fill(false);
         selectActionKnown_.fill(false);
         aimActionKnown_.fill(false);
     }
@@ -2581,7 +2656,7 @@ private:
     std::array<bool, 2> triggerActionActive_{false, false};
     std::array<bool, 2> triggerActionKnown_{false, false};
     std::array<bool, 2> triggerActionErrorLogged_{false, false};
-    std::array<bool, 2> triggerDown_{false, false};
+    std::array<bool, 2> controllerClickDown_{false, false};
     std::array<bool, 2> aimActionActive_{false, false};
     std::array<bool, 2> aimActionKnown_{false, false};
     std::array<bool, 2> aimActionErrorLogged_{false, false};
