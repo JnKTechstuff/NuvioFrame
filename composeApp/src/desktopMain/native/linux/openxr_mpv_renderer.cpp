@@ -1909,11 +1909,17 @@ private:
             }
             XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
             const XrResult locateResult = xrLocateSpace(model.space, xrSpace_, displayTime, &location);
-            if (XR_FAILED(locateResult) ||
-                (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) == 0 ||
-                (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) == 0) {
-                if (wasPoseValid && !model.trackingStatusLogged) {
-                    log("Steam Frame controller model pose lost id=" + std::to_string(model.id));
+            const bool positionValid =
+                (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+            const bool orientationValid =
+                (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
+            if (XR_FAILED(locateResult) || !positionValid || !orientationValid) {
+                if (!model.trackingStatusLogged) {
+                    log(std::string("Steam Frame controller model pose unavailable id=") +
+                        std::to_string(model.id) + " result=" + xrError(xrInstance_, locateResult) +
+                        " position-valid=" + (positionValid ? "yes" : "no") +
+                        " orientation-valid=" + (orientationValid ? "yes" : "no") +
+                        " previous-valid=" + (wasPoseValid ? "yes" : "no"));
                     model.trackingStatusLogged = true;
                 }
                 continue;
