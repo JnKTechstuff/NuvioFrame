@@ -355,6 +355,11 @@ private:
 
             if (revision > appliedRevision_) {
                 const bool modeChanged = config.mode != lastAppliedMode_;
+                if (modeChanged && config.mode == VrDisplayMode::Immersive) {
+                    // Cinema writes mpv into a separate swapchain; refresh the
+                    // source texture before projecting it again.
+                    videoTextureValid_ = false;
+                }
                 std::string transitionError;
                 bool applied = true;
                 if (config.mode == VrDisplayMode::Flat) {
@@ -452,7 +457,8 @@ private:
                     " cycle-max-ms=" + std::to_string(maxRenderMs) +
                     " xr-wait-avg-ms=" + std::to_string(xrFrames ? totalWaitMs / xrFrames : 0.0) +
                     " xr-work-avg-ms=" + std::to_string(xrFrames ? totalXrWorkMs / xrFrames : 0.0) +
-                    " xr-work-max-ms=" + std::to_string(maxXrWorkMs));
+                    " xr-work-max-ms=" + std::to_string(maxXrWorkMs) +
+                    " mpv-renders=" + std::to_string(mpvRenderCount_.exchange(0, std::memory_order_relaxed)));
                 flatFrames = xrFrames = renderFailures = 0;
                 totalRenderMs = maxRenderMs = 0.0;
                 totalWaitMs = totalXrWorkMs = maxXrWorkMs = 0.0;
@@ -1115,6 +1121,8 @@ private:
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         videoTextureWidth_ = width;
         videoTextureHeight_ = height;
+        videoTextureValid_ = false;
+        immersiveFrameReuseLogged_ = false;
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, videoTextureWidth_, videoTextureHeight_,
                      0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glBindFramebuffer(GL_FRAMEBUFFER, videoFramebuffer_);
@@ -1193,7 +1201,7 @@ private:
         std::vector<XrView> locatedViews(viewConfig_.size());
         for (auto &view : locatedViews) view.type = XR_TYPE_VIEW;
 
-        bool cinemaRedrawn = false;
+        bool mpvFrameRendered = false;
         if (config.mode == VrDisplayMode::Cinema) {
             const uint64_t mpvUpdates = noteMpvFrameUpdate();
             const bool cursorChanged = !cinemaCursorStateKnown_ ||
@@ -1201,12 +1209,13 @@ private:
                 (configCursorValid_ &&
                     (std::abs(cursorU_ - lastCinemaCursorU_) >= 0.001f ||
                      std::abs(cursorV_ - lastCinemaCursorV_) >= 0.001f));
-            cinemaRedrawn = !cinemaImageValid_ || mpvUpdates != 0 || cursorChanged;
+            const bool cinemaRedrawn = !cinemaImageValid_ || mpvUpdates != 0 || cursorChanged;
             if (cinemaRedrawn) {
                 if (!renderMpvToSwapchain(cinemaSwapchain_)) {
                     return failFrame("mpv render to cinema swapchain failed");
                 }
                 cinemaImageValid_ = true;
+                mpvFrameRendered = true;
                 cinemaCursorStateKnown_ = true;
                 lastCinemaCursorValid_ = configCursorValid_;
                 lastCinemaCursorU_ = cursorU_;
@@ -1305,7 +1314,9 @@ private:
                     : "view count or pose flags invalid";
                 return failFrame("xrLocateViews: " + locateFailure);
             }
-            if (!renderMpvToVideoTexture()) return failFrame("mpv render to immersive texture failed");
+            if (!renderMpvToVideoTexture(&mpvFrameRendered)) {
+                return failFrame("mpv render to immersive texture failed");
+            }
             projectionLayer.space = xrSpace_;
             for (uint32_t eye = 0; eye < count; ++eye) {
                 uint32_t imageIndex = 0;
@@ -1343,7 +1354,7 @@ private:
         endInfo.layerCount = static_cast<uint32_t>(layers.size());
         endInfo.layers = layers.data();
         result = xrEndFrame(xrSession_, &endInfo);
-        if (XR_SUCCEEDED(result) && (cinemaRedrawn || config.mode == VrDisplayMode::Immersive)) {
+        if (XR_SUCCEEDED(result) && mpvFrameRendered) {
             mpv_render_context_report_swap(mpvRender_);
         } else if (XR_FAILED(result)) {
             lastFrameFailure_ = "xrEndFrame: " + xrError(xrInstance_, result);
@@ -1378,6 +1389,8 @@ private:
             renderResult = mpv_render_context_render(mpvRender_, params);
             if (renderResult < 0) {
                 lastFrameFailure_ = std::string("mpv cinema render: ") + mpv_error_string(renderResult);
+            } else {
+                mpvRenderCount_.fetch_add(1, std::memory_order_relaxed);
             }
             if (renderResult >= 0 && configCursorValid_) drawControllerCursor(swapchain.width, swapchain.height);
         }
@@ -2126,10 +2139,19 @@ private:
         glDisable(GL_SCISSOR_TEST);
     }
 
-    bool renderMpvToVideoTexture() {
+    bool renderMpvToVideoTexture(bool *frameRendered) {
+        if (frameRendered) *frameRendered = false;
         if (!videoFramebuffer_ || !videoTexture_) {
             lastFrameFailure_ = "immersive video texture resources are missing";
             return false;
+        }
+        const uint64_t updates = noteMpvFrameUpdate();
+        if (videoTextureValid_ && updates == 0) {
+            if (!immersiveFrameReuseLogged_) {
+                log("OpenXR immersive frame cache active; reusing decoded texture until libmpv requests an update");
+                immersiveFrameReuseLogged_ = true;
+            }
+            return true;
         }
         glViewport(0, 0, videoTextureWidth_, videoTextureHeight_);
         glBindFramebuffer(GL_FRAMEBUFFER, videoFramebuffer_);
@@ -2140,10 +2162,14 @@ private:
             {MPV_RENDER_PARAM_FLIP_Y, &flipY},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
-        noteMpvFrameUpdate();
         const int result = mpv_render_context_render(mpvRender_, params);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         if (result < 0) lastFrameFailure_ = std::string("mpv immersive render: ") + mpv_error_string(result);
+        else {
+            videoTextureValid_ = true;
+            mpvRenderCount_.fetch_add(1, std::memory_order_relaxed);
+            if (frameRendered) *frameRendered = true;
+        }
         return result >= 0;
     }
 
@@ -2524,11 +2550,14 @@ private:
     bool stopping_ = false;
     std::atomic<bool> frameDirty_{true};
     std::atomic<uint64_t> videoFrameUpdateCount_{0};
+    std::atomic<uint64_t> mpvRenderCount_{0};
     bool controllerSyncErrorLogged_ = false;
     bool cursorValidityKnown_ = false;
     bool lastCursorValid_ = false;
     bool shouldRenderKnown_ = false;
     bool lastShouldRender_ = false;
+    bool videoTextureValid_ = false;
+    bool immersiveFrameReuseLogged_ = false;
     bool cinemaImageValid_ = false;
     bool cinemaCursorStateKnown_ = false;
     bool lastCinemaCursorValid_ = false;
