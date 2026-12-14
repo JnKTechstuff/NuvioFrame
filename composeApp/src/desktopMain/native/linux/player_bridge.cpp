@@ -277,7 +277,7 @@ gboolean vrPointerTrampoline(gpointer data) {
     std::unique_ptr<VrPointerCall> call(static_cast<VrPointerCall *>(data));
     if (!playerAlive(call->player) || !call->player->webview) return G_SOURCE_REMOVE;
     if (call->click) {
-        NUVIO_LOG("VR pointer click dispatched x=%.3f y=%.3f webview=%dx%d",
+        NUVIO_ERR("VR pointer click dispatched x=%.3f y=%.3f webview=%dx%d",
                   call->x, call->y,
                   gtk_widget_get_allocated_width(GTK_WIDGET(call->player->webview)),
                   gtk_widget_get_allocated_height(GTK_WIDGET(call->player->webview)));
@@ -293,7 +293,7 @@ gboolean vrPointerTrampoline(gpointer data) {
 
 void dispatchVrPointer(Player *player, double x, double y, bool click) {
     if (!player || !gGtkReady.load()) return;
-    if (click) NUVIO_LOG("VR pointer click queued x=%.3f y=%.3f", x, y);
+    if (click) NUVIO_ERR("VR pointer click queued x=%.3f y=%.3f", x, y);
     auto *call = new VrPointerCall{player, x, y, click};
     g_main_context_invoke(nullptr, vrPointerTrampoline, call);
 }
@@ -682,7 +682,7 @@ void onPlayerMessage(WebKitUserContentManager *, WebKitJavascriptResult *js, gpo
         } else if (strcmp(type, "vrPointerTarget") == 0) {
             const char *target = value < 0 ? "missing" : value == 1 ? "button" :
                                  value == 2 ? "range" : value == 3 ? "custom-control" : "other";
-            NUVIO_LOG("VR pointer click target=%s", target);
+            NUVIO_ERR("VR pointer click target=%s", target);
         } else if (strncmp(type, "keyboard", 8) == 0) {
             // Keyboard shortcuts (page keydown, real X focus): the page renders
             // its feedback toast without revealing the chrome, so neither latch
