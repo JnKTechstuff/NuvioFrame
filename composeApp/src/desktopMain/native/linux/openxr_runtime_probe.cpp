@@ -15,6 +15,7 @@
 #endif
 
 #include <chrono>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -143,7 +144,13 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
     applicationInfo.applicationVersion = 1;
     applicationInfo.pEngineName = "NuvioFrame";
     applicationInfo.engineVersion = 1;
-    applicationInfo.apiVersion = requirements.minApiVersionSupported;
+    // DRM modifier image import requires Vulkan 1.2 or explicit dependency
+    // extensions. Ask the runtime for 1.2 when its supported range permits it.
+    const XrVersion chosenXrVersion = std::clamp<XrVersion>(
+        XR_MAKE_VERSION(1, 2, 0), requirements.minApiVersionSupported,
+        requirements.maxApiVersionSupported);
+    applicationInfo.apiVersion = VK_MAKE_API_VERSION(
+        0, XR_VERSION_MAJOR(chosenXrVersion), XR_VERSION_MINOR(chosenXrVersion), 0);
 
     VkInstanceCreateInfo vulkanInstanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     vulkanInstanceInfo.pApplicationInfo = &applicationInfo;
@@ -177,6 +184,40 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
         return "unavailable:get-vulkan-graphics-device=" + resultName(instance, result);
     }
 
+    uint32_t deviceExtensionCount = 0;
+    VkResult vkResult = vkEnumerateDeviceExtensionProperties(
+        physicalDevice, nullptr, &deviceExtensionCount, nullptr);
+    if (vkResult != VK_SUCCESS) {
+        vkDestroyInstance(vulkanInstance, nullptr);
+        return "unavailable:device-extension-count=" + std::to_string(static_cast<int>(vkResult));
+    }
+    std::vector<VkExtensionProperties> deviceExtensions(deviceExtensionCount);
+    vkResult = vkEnumerateDeviceExtensionProperties(
+        physicalDevice, nullptr, &deviceExtensionCount, deviceExtensions.data());
+    if (vkResult != VK_SUCCESS) {
+        vkDestroyInstance(vulkanInstance, nullptr);
+        return "unavailable:device-extension-list=" + std::to_string(static_cast<int>(vkResult));
+    }
+    const auto hasDeviceExtension = [&deviceExtensions](const char *name) {
+        return std::any_of(deviceExtensions.begin(), deviceExtensions.end(), [name](const auto &item) {
+            return std::strcmp(item.extensionName, name) == 0;
+        });
+    };
+    VkPhysicalDeviceProperties deviceProperties{};
+    vkGetPhysicalDeviceProperties(physicalDevice, &deviceProperties);
+    const std::string dmaBufCapabilities =
+        ";gpu=" + std::string(deviceProperties.deviceName) +
+        ";requested-vulkan-api=" + std::to_string(VK_VERSION_MAJOR(applicationInfo.apiVersion)) + "." +
+            std::to_string(VK_VERSION_MINOR(applicationInfo.apiVersion)) +
+        ";vulkan-api=" + std::to_string(VK_VERSION_MAJOR(deviceProperties.apiVersion)) + "." +
+            std::to_string(VK_VERSION_MINOR(deviceProperties.apiVersion)) +
+        ";dma-buf=" + (hasDeviceExtension(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) ? "yes" : "no") +
+        ";external-memory-fd=" + (hasDeviceExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) ? "yes" : "no") +
+        ";drm-format-modifier=" + (hasDeviceExtension(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) ? "yes" : "no") +
+        ";image-format-list=" + (hasDeviceExtension(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME) ? "yes" : "no") +
+        ";sampler-ycbcr=" + (hasDeviceExtension(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME) ? "yes" : "no") +
+        ";timeline-semaphore=" + (hasDeviceExtension(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) ? "yes" : "no");
+
     uint32_t queueFamilyCount = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
     std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
@@ -205,6 +246,61 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
     deviceCreateInfo.queueCreateInfoCount = 1;
     deviceCreateInfo.pQueueCreateInfos = &queueInfo;
     deviceCreateInfo.pEnabledFeatures = &features;
+    const uint32_t usableApiVersion = std::min(applicationInfo.apiVersion,
+                                               deviceProperties.apiVersion);
+    const bool supportsCore11 = usableApiVersion >= VK_API_VERSION_1_1;
+    const bool needsImageFormatList = usableApiVersion < VK_API_VERSION_1_2;
+    const bool canImportDmaBuf =
+        supportsCore11 &&
+        hasDeviceExtension(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) &&
+        hasDeviceExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
+        hasDeviceExtension(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) &&
+        (!needsImageFormatList || hasDeviceExtension(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME));
+    std::string nv12PlaneSupport = ";linear-nv12-planes=unavailable";
+    if (canImportDmaBuf) {
+        bool supportsBoth = true;
+        for (VkFormat format : {VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8_UNORM}) {
+            VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifier{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT};
+            modifier.drmFormatModifier = 0; // DRM_FORMAT_MOD_LINEAR
+            modifier.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            VkPhysicalDeviceExternalImageFormatInfo external{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO};
+            external.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+            modifier.pNext = &external;
+            VkPhysicalDeviceImageFormatInfo2 query{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2};
+            query.pNext = &modifier;
+            query.format = format;
+            query.type = VK_IMAGE_TYPE_2D;
+            query.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+            query.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+            VkExternalImageFormatProperties externalProperties{
+                VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+            VkImageFormatProperties2 properties{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+            properties.pNext = &externalProperties;
+            supportsBoth &= vkGetPhysicalDeviceImageFormatProperties2(
+                physicalDevice, &query, &properties) == VK_SUCCESS &&
+                (externalProperties.externalMemoryProperties.externalMemoryFeatures &
+                 VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
+        }
+        nv12PlaneSupport = std::string(";linear-nv12-planes=") +
+            (supportsBoth ? "importable" : "unsupported");
+    }
+    std::vector<const char *> enabledDeviceExtensions;
+    if (canImportDmaBuf) {
+        enabledDeviceExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+        enabledDeviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+        enabledDeviceExtensions.push_back(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
+        if (needsImageFormatList) {
+            enabledDeviceExtensions.push_back(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
+        }
+    }
+    if (hasDeviceExtension(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME)) {
+        enabledDeviceExtensions.push_back(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME);
+    }
+    deviceCreateInfo.enabledExtensionCount = static_cast<uint32_t>(enabledDeviceExtensions.size());
+    deviceCreateInfo.ppEnabledExtensionNames = enabledDeviceExtensions.data();
 
     XrVulkanDeviceCreateInfoKHR xrVulkanDeviceInfo{
         XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR};
@@ -245,7 +341,8 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
     xrDestroySession(session);
     vkDestroyDevice(vulkanDevice, nullptr);
     vkDestroyInstance(vulkanInstance, nullptr);
-    return "available";
+    return "available" + dmaBufCapabilities + nv12PlaneSupport +
+        ";dma-buf-extensions-enabled=" + (canImportDmaBuf ? "yes" : "no");
 }
 
 std::string openGlRequirements(XrInstance instance, XrSystemId systemId) {

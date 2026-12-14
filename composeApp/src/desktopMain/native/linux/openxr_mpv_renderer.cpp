@@ -345,6 +345,10 @@ private:
         double totalWaitMs = 0.0;
         double totalXrWorkMs = 0.0;
         double maxXrWorkMs = 0.0;
+        double totalMpvMs = 0.0;
+        double totalSwapWaitMs = 0.0;
+        double totalEyeMs = 0.0;
+        double totalSubmitMs = 0.0;
         while (!isStopping()) {
             VrPlaybackConfig config;
             uint64_t revision = 0;
@@ -405,6 +409,10 @@ private:
                     const double workMs = std::max(0.0, renderMs - lastFrameWaitMs_);
                     totalXrWorkMs += workMs;
                     maxXrWorkMs = std::max(maxXrWorkMs, workMs);
+                    totalMpvMs += lastMpvRenderMs_;
+                    totalSwapWaitMs += lastSwapchainWaitMs_;
+                    totalEyeMs += lastEyeRenderMs_;
+                    totalSubmitMs += lastSubmitMs_;
                 }
                 if (!rendered) {
                     ++renderFailures;
@@ -459,10 +467,15 @@ private:
                     " xr-wait-avg-ms=" + std::to_string(xrFrames ? totalWaitMs / xrFrames : 0.0) +
                     " xr-work-avg-ms=" + std::to_string(xrFrames ? totalXrWorkMs / xrFrames : 0.0) +
                     " xr-work-max-ms=" + std::to_string(maxXrWorkMs) +
+                    " mpv-render-avg-ms=" + std::to_string(xrFrames ? totalMpvMs / xrFrames : 0.0) +
+                    " swapchain-wait-avg-ms=" + std::to_string(xrFrames ? totalSwapWaitMs / xrFrames : 0.0) +
+                    " eye-render-avg-ms=" + std::to_string(xrFrames ? totalEyeMs / xrFrames : 0.0) +
+                    " xr-submit-avg-ms=" + std::to_string(xrFrames ? totalSubmitMs / xrFrames : 0.0) +
                     " mpv-renders=" + std::to_string(mpvRenderCount_.exchange(0, std::memory_order_relaxed)));
                 flatFrames = xrFrames = renderFailures = 0;
                 totalRenderMs = maxRenderMs = 0.0;
                 totalWaitMs = totalXrWorkMs = maxXrWorkMs = 0.0;
+                totalMpvMs = totalSwapWaitMs = totalEyeMs = totalSubmitMs = 0.0;
                 nextRenderHealth = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             }
         }
@@ -1149,6 +1162,7 @@ private:
     bool renderXrFrame(const VrPlaybackConfig &config) {
         lastFrameFailure_.clear();
         lastFrameWaitMs_ = 0.0;
+        lastMpvRenderMs_ = lastSwapchainWaitMs_ = lastEyeRenderMs_ = lastSubmitMs_ = 0.0;
         if (!pollXrEvents()) {
             if (lastFrameFailure_.empty()) lastFrameFailure_ = "OpenXR session exited or was lost";
             return false;
@@ -1282,8 +1296,12 @@ private:
                     if (!acquireSwapchainImage(swapchain, &imageIndex)) {
                         return failFrame("acquire controller overlay swapchain image failed");
                     }
-                    if (!renderControllerOverlayEye(swapchain.images[imageIndex].image,
-                                                    swapchain, locatedViews[eye])) {
+                    const auto eyeStart = std::chrono::steady_clock::now();
+                    const bool overlayRendered = renderControllerOverlayEye(
+                        swapchain.images[imageIndex].image, swapchain, locatedViews[eye]);
+                    lastEyeRenderMs_ += std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - eyeStart).count();
+                    if (!overlayRendered) {
                         XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                         xrReleaseSwapchainImage(swapchain.handle, &releaseInfo);
                         return failFrame("controller overlay render failed for eye " + std::to_string(eye));
@@ -1338,7 +1356,12 @@ private:
                     return failFrame("acquire/wait OpenXR eye swapchain image failed");
                 }
                 const auto &swapchain = swapchains_[eye];
-                if (!renderProjectionEye(swapchain.images[imageIndex].image, swapchain, locatedViews[eye], eye, config)) {
+                const auto eyeStart = std::chrono::steady_clock::now();
+                const bool eyeRendered = renderProjectionEye(
+                    swapchain.images[imageIndex].image, swapchain, locatedViews[eye], eye, config);
+                lastEyeRenderMs_ += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - eyeStart).count();
+                if (!eyeRendered) {
                     XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                     xrReleaseSwapchainImage(swapchain.handle, &releaseInfo);
                     return failFrame("OpenGL projection render failed for eye " + std::to_string(eye));
@@ -1367,7 +1390,10 @@ private:
         endInfo.environmentBlendMode = compositionBlendMode_;
         endInfo.layerCount = static_cast<uint32_t>(layers.size());
         endInfo.layers = layers.data();
+        const auto submitStart = std::chrono::steady_clock::now();
         result = xrEndFrame(xrSession_, &endInfo);
+        lastSubmitMs_ = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - submitStart).count();
         if (XR_SUCCEEDED(result) && mpvFrameRendered) {
             mpv_render_context_report_swap(mpvRender_);
         } else if (XR_FAILED(result)) {
@@ -1400,7 +1426,10 @@ private:
                 {MPV_RENDER_PARAM_FLIP_Y, &flipY},
                 {MPV_RENDER_PARAM_INVALID, nullptr},
             };
+            const auto mpvStart = std::chrono::steady_clock::now();
             renderResult = mpv_render_context_render(mpvRender_, params);
+            lastMpvRenderMs_ += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - mpvStart).count();
             if (renderResult < 0) {
                 lastFrameFailure_ = std::string("mpv cinema render: ") + mpv_error_string(renderResult);
             } else {
@@ -2241,7 +2270,10 @@ private:
             {MPV_RENDER_PARAM_FLIP_Y, &flipY},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
+        const auto mpvStart = std::chrono::steady_clock::now();
         const int result = mpv_render_context_render(mpvRender_, params);
+        lastMpvRenderMs_ += std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - mpvStart).count();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         if (result < 0) lastFrameFailure_ = std::string("mpv immersive render: ") + mpv_error_string(result);
         else {
@@ -2253,6 +2285,7 @@ private:
     }
 
     bool acquireSwapchainImage(Swapchain &swapchain, uint32_t *imageIndex) {
+        const auto waitStart = std::chrono::steady_clock::now();
         XrSwapchainImageAcquireInfo acquireInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
         XrResult result = xrAcquireSwapchainImage(swapchain.handle, &acquireInfo, imageIndex);
         if (XR_FAILED(result)) {
@@ -2262,6 +2295,8 @@ private:
         XrSwapchainImageWaitInfo waitInfo{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
         waitInfo.timeout = XR_INFINITE_DURATION;
         result = xrWaitSwapchainImage(swapchain.handle, &waitInfo);
+        lastSwapchainWaitMs_ += std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - waitStart).count();
         if (XR_SUCCEEDED(result)) return true;
         XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xrReleaseSwapchainImage(swapchain.handle, &releaseInfo);
@@ -2629,6 +2664,10 @@ private:
     std::string transitionError_;
     std::string lastFrameFailure_;
     double lastFrameWaitMs_ = 0.0;
+    double lastMpvRenderMs_ = 0.0;
+    double lastSwapchainWaitMs_ = 0.0;
+    double lastEyeRenderMs_ = 0.0;
+    double lastSubmitMs_ = 0.0;
     bool initialized_ = false;
     bool stopping_ = false;
     std::atomic<bool> frameDirty_{true};

@@ -703,9 +703,11 @@ val isLinuxHost = System.getProperty("os.name").contains("linux", ignoreCase = t
 val linuxPlayerBridgeSource = layout.projectDirectory.file("src/desktopMain/native/linux/player_bridge.cpp")
 val linuxOpenXrRendererSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_mpv_renderer.cpp")
 val linuxOpenXrRendererHeader = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_mpv_renderer.h")
+val linuxVulkanImporterSource = layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_import.cpp")
 val linuxPlayerBridgeOutput = layout.buildDirectory.file("native/linux/libplayer_bridge.so")
 val linuxPlayerBridgeObject = layout.buildDirectory.file("native/linux/player_bridge.o")
 val linuxOpenXrRendererObject = layout.buildDirectory.file("native/linux/openxr_mpv_renderer.o")
+val linuxVulkanImporterObject = layout.buildDirectory.file("native/linux/vr_vulkan_import.o")
 val linuxPlayerBridgeJavaHome = providers.systemProperty("java.home").get()
 val linuxPlayerBridgeSourceFile = linuxPlayerBridgeSource.asFile
 val linuxPlayerBridgeOutputFile = linuxPlayerBridgeOutput.get().asFile
@@ -723,17 +725,25 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     if (linuxVrBridgeEnabled) {
         inputs.file(linuxOpenXrRendererSource)
         inputs.file(linuxOpenXrRendererHeader)
+        inputs.file(linuxVulkanImporterSource)
+        inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_import.h"))
+        inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/vr_dma_frame.h"))
         inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/openxr_render_model_compat.h"))
         inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/vendor/cgltf.h"))
     }
     inputs.property("cpuFlags", linuxPlayerBridgeCpuFlags)
     outputs.file(linuxPlayerBridgeOutputFile)
     outputs.file(linuxPlayerBridgeObject)
-    if (linuxVrBridgeEnabled) outputs.file(linuxOpenXrRendererObject)
+    if (linuxVrBridgeEnabled) {
+        outputs.file(linuxOpenXrRendererObject)
+        outputs.file(linuxVulkanImporterObject)
+    }
     val src = linuxPlayerBridgeSourceFile.absolutePath
     val vrSrc = linuxOpenXrRendererSource.asFile.absolutePath
+    val vkImportSrc = linuxVulkanImporterSource.asFile.absolutePath
     val bridgeObj = linuxPlayerBridgeObject.get().asFile.absolutePath
     val vrObj = linuxOpenXrRendererObject.get().asFile.absolutePath
+    val vkImportObj = linuxVulkanImporterObject.get().asFile.absolutePath
     val out = linuxPlayerBridgeOutputFile.absolutePath
     val outParent = linuxPlayerBridgeOutputFile.parentFile
     val jni = "$linuxPlayerBridgeJavaHome/include"
@@ -747,7 +757,7 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
         pkg_cflags="${'$'}(pkg-config --cflags mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""})"
         pkg_libs="${'$'}(pkg-config --libs mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""})"
         ${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$src' -o '$bridgeObj'
-        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vrSrc' -o '$vrObj'\n" else ""}
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vrSrc' -o '$vrObj'\n${'$'}native_compiler -std=c++17 -fPIC -O2 ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vkImportSrc' -o '$vkImportObj'\n" else ""}
         c++ -shared '$bridgeObj' ${if (linuxVrBridgeEnabled) "'$vrObj'" else ""} -o '$out' ${'$'}pkg_libs -lpthread
         """.trimIndent(),
     )
