@@ -295,6 +295,7 @@ private:
         XrPosef pose{};
         bool poseValid = false;
         bool stateErrorLogged = false;
+        bool trackingStatusLogged = false;
     };
 
     static void mpvUpdate(void *opaque) {
@@ -867,11 +868,11 @@ private:
             if (error) *error = "Steam Frame OpenXR runtime does not support opaque composition";
             return false;
         }
-        compositionBlendMode_ = std::find(blendModes.begin(), blendModes.end(),
-            XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) != blendModes.end()
-                ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-        log(std::string("OpenXR controller visuals=tracked-body+laser cinema-overlay=") +
-            (compositionBlendMode_ == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND ? "enabled" : "unavailable-alpha-blend"));
+        // Alpha environment blend holds Steam Frame passthrough on. Keep it
+        // opaque so passthrough remains a SteamVR system choice; controller
+        // models use their own source-alpha composition layer.
+        compositionBlendMode_ = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        log("OpenXR environment blend=opaque; NuvioFrame does not force passthrough");
         if (!framebuffer_) glGenFramebuffers(1, &framebuffer_);
         if (config.mode == VrDisplayMode::Cinema && !ensureCinemaSwapchain(config, error)) return false;
         if (config.mode == VrDisplayMode::Immersive && !ensureImmersiveResources(config, error)) return false;
@@ -906,10 +907,10 @@ private:
                                                         : view.recommendedImageRectWidth;
         const uint32_t maxHeight = view.maxImageRectHeight ? view.maxImageRectHeight
                                                           : view.recommendedImageRectHeight;
-        uint32_t width = std::min(view.recommendedImageRectWidth, maxWidth);
+        uint32_t width = std::min({view.recommendedImageRectWidth, maxWidth, 2048u});
         uint32_t height = static_cast<uint32_t>(std::max(1.0, std::round(width / aspect)));
-        if (height > maxHeight) {
-            height = maxHeight;
+        if (height > std::min(maxHeight, 2048u)) {
+            height = std::min(maxHeight, 2048u);
             width = static_cast<uint32_t>(std::max(1.0, std::round(height * aspect)));
         }
         if (width > maxWidth) {
@@ -1042,6 +1043,49 @@ private:
                 return result;
             }
         }
+        controllerSwapchains_.resize(viewCount);
+        for (uint32_t eye = 0; eye < viewCount; ++eye) {
+            auto &swapchain = controllerSwapchains_[eye];
+            // Controller models need far fewer pixels than the video projection.
+            const float scale = std::min(1.0f, 1024.0f /
+                static_cast<float>(std::max(viewConfig_[eye].recommendedImageRectWidth,
+                                            viewConfig_[eye].recommendedImageRectHeight)));
+            swapchain.width = std::max(1u, static_cast<uint32_t>(std::lround(
+                viewConfig_[eye].recommendedImageRectWidth * scale)));
+            swapchain.height = std::max(1u, static_cast<uint32_t>(std::lround(
+                viewConfig_[eye].recommendedImageRectHeight * scale)));
+            result = createColorSwapchain(swapchain, error);
+            if (XR_FAILED(result)) return result;
+        }
+        log("OpenXR controller overlay swapchains=" + std::to_string(controllerSwapchains_[0].width) +
+            "x" + std::to_string(controllerSwapchains_[0].height) + " per eye");
+        return XR_SUCCESS;
+    }
+
+    XrResult createColorSwapchain(Swapchain &swapchain, std::string *error) {
+        XrSwapchainCreateInfo createInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        createInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+        createInfo.format = swapchainFormat_;
+        createInfo.sampleCount = 1;
+        createInfo.width = swapchain.width;
+        createInfo.height = swapchain.height;
+        createInfo.faceCount = 1;
+        createInfo.arraySize = 1;
+        createInfo.mipCount = 1;
+        XrResult result = xrCreateSwapchain(xrSession_, &createInfo, &swapchain.handle);
+        if (XR_FAILED(result)) return failXr(error, "create controller overlay swapchain", result);
+        uint32_t count = 0;
+        result = xrEnumerateSwapchainImages(swapchain.handle, 0, &count, nullptr);
+        if (XR_FAILED(result)) return failXr(error, "enumerate controller overlay images", result);
+        if (count == 0) {
+            if (error) *error = "OpenXR created a controller overlay swapchain with no images";
+            return XR_ERROR_RUNTIME_FAILURE;
+        }
+        swapchain.images.resize(count);
+        for (auto &image : swapchain.images) image.type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR;
+        result = xrEnumerateSwapchainImages(swapchain.handle, count, &count,
+            reinterpret_cast<XrSwapchainImageBaseHeader *>(swapchain.images.data()));
+        if (XR_FAILED(result)) return failXr(error, "read controller overlay images", result);
         return XR_SUCCESS;
     }
 
@@ -1158,7 +1202,7 @@ private:
             layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&quadLayer));
             const bool hasVisibleRuntimeModel = std::any_of(runtimeControllerModels_.begin(),
                 runtimeControllerModels_.end(), [](const auto &model) { return model.poseValid; });
-            if (compositionBlendMode_ == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND && hasVisibleRuntimeModel) {
+            if (hasVisibleRuntimeModel && controllerSwapchains_.size() == viewConfig_.size()) {
                 XrViewState viewState{XR_TYPE_VIEW_STATE};
                 XrViewLocateInfo locateInfo{XR_TYPE_VIEW_LOCATE_INFO};
                 locateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -1179,10 +1223,10 @@ private:
                 projectionLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                 for (uint32_t eye = 0; eye < count; ++eye) {
                     uint32_t imageIndex = 0;
-                    if (!acquireSwapchainImage(eye, &imageIndex)) {
+                    const auto &swapchain = controllerSwapchains_[eye];
+                    if (!acquireSwapchainImage(swapchain, &imageIndex)) {
                         return failFrame("acquire controller overlay swapchain image failed");
                     }
-                    const auto &swapchain = swapchains_[eye];
                     if (!renderControllerOverlayEye(swapchain.images[imageIndex].image,
                                                     swapchain, locatedViews[eye])) {
                         XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
@@ -1206,6 +1250,11 @@ private:
                 projectionLayer.viewCount = count;
                 projectionLayer.views = projectionViews.data();
                 layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&projectionLayer));
+                if (!controllerLayerLogged_) {
+                    log("OpenXR Steam Frame controller projection layer submitted views=" +
+                        std::to_string(count) + " blend=source-alpha");
+                    controllerLayerLogged_ = true;
+                }
             }
         } else {
             XrViewState viewState{XR_TYPE_VIEW_STATE};
@@ -1790,6 +1839,7 @@ private:
         }
 
         for (auto &model : runtimeControllerModels_) {
+            const bool wasPoseValid = model.poseValid;
             model.poseValid = false;
             if (!model.nodeStates.empty()) {
                 XrRenderModelStateGetInfoEXT stateInfo{XR_TYPE_RENDER_MODEL_STATE_GET_INFO_EXT};
@@ -1812,9 +1862,22 @@ private:
             const XrResult locateResult = xrLocateSpace(model.space, xrSpace_, displayTime, &location);
             if (XR_FAILED(locateResult) ||
                 (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) == 0 ||
-                (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) == 0) continue;
+                (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) == 0) {
+                if (wasPoseValid && !model.trackingStatusLogged) {
+                    log("Steam Frame controller model pose lost id=" + std::to_string(model.id));
+                    model.trackingStatusLogged = true;
+                }
+                continue;
+            }
             model.pose = location.pose;
             model.poseValid = true;
+            if (!wasPoseValid) {
+                log("Steam Frame controller model pose valid id=" + std::to_string(model.id) +
+                    " xyz=" + std::to_string(model.pose.position.x) + "," +
+                    std::to_string(model.pose.position.y) + "," +
+                    std::to_string(model.pose.position.z));
+                model.trackingStatusLogged = false;
+            }
         }
     }
 
@@ -2254,6 +2317,8 @@ private:
                 if (swapchain.handle != XR_NULL_HANDLE) xrDestroySwapchain(swapchain.handle);
             }
             swapchains_.clear();
+            for (auto &swapchain : controllerSwapchains_) destroySwapchain(swapchain);
+            controllerSwapchains_.clear();
             destroySwapchain(cinemaSwapchain_);
             for (auto &space : aimSpaces_) {
                 if (space != XR_NULL_HANDLE) xrDestroySpace(space);
@@ -2375,6 +2440,7 @@ private:
     XrSession xrSession_ = XR_NULL_HANDLE;
     XrSpace xrSpace_ = XR_NULL_HANDLE;
     XrEnvironmentBlendMode compositionBlendMode_ = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    bool controllerLayerLogged_ = false;
     XrActionSet actionSet_ = XR_NULL_HANDLE;
     XrAction aimAction_ = XR_NULL_HANDLE;
     XrAction selectAction_ = XR_NULL_HANDLE;
@@ -2399,6 +2465,7 @@ private:
     std::vector<RuntimeControllerModel> runtimeControllerModels_;
     std::vector<XrViewConfigurationView> viewConfig_;
     std::vector<Swapchain> swapchains_;
+    std::vector<Swapchain> controllerSwapchains_;
     Swapchain cinemaSwapchain_;
     int64_t swapchainFormat_ = 0;
     GLuint framebuffer_ = 0;

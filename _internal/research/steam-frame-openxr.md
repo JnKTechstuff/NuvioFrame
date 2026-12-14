@@ -15,9 +15,12 @@ SteamVR can advertise `XR_EXT_render_model` and `XR_EXT_interaction_render_model
 
 - Khronos OpenXR reference: https://registry.khronos.org/OpenXR/specs/1.1/man/html/XR_EXT_interaction_render_model.html
 - Khronos OpenXR specification PDF: https://registry.khronos.org/OpenXR/specs/1.1/xrspec.pdf
+- Khronos blend-mode reference: https://registry.khronos.org/OpenXR/specs/1.1/man/html/XrEnvironmentBlendMode.html
 - SteamVR/runtime support observed in supplied device log: both extensions were advertised (see device findings).
 
 On an OpenXR 1.0 runtime, `XR_EXT_render_model` depends on `XR_EXT_uuid`; enable the UUID extension in the instance before enabling the render-model extensions. Assets are requested with a per-session cache UUID. When retrieving GLB bytes, handle the initial buffer-size query result. Refresh available model IDs after `XR_TYPE_EVENT_DATA_INTERACTION_RENDER_MODELS_CHANGED_EXT`; `xrSyncActions` can queue that event, so it is read during a subsequent event poll.
+
+`XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND` composes the app's submitted layers with the physical world/passthrough. Use opaque blend for the cinema VR scene when passthrough should remain under SteamVR system control. Keep controller model composition in its source-alpha projection layer; reduce its per-eye swapchain resolution because it renders only small tracked models.
 
 Build-host header compatibility is a concern: Ubuntu Noble's packaged `libopenxr-dev` is 1.0.20 and predates these extension declarations, while the Flatpak build may package a newer loader/SDK. Prefer official recent header definitions when available; if a compatibility header is needed, keep it narrowly scoped, verify constants/types against Khronos headers, and load extension functions through `xrGetInstanceProcAddr`.
 
