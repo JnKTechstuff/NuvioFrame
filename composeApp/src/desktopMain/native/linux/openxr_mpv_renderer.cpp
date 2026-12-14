@@ -959,6 +959,11 @@ private:
     }
 
     void destroySwapchain(Swapchain &swapchain) {
+        if (&swapchain == &cinemaSwapchain_) {
+            cinemaImageValid_ = false;
+            cinemaCursorStateKnown_ = false;
+            cinemaImageReuseLogged_ = false;
+        }
         if (swapchain.handle != XR_NULL_HANDLE) xrDestroySwapchain(swapchain.handle);
         swapchain.handle = XR_NULL_HANDLE;
         swapchain.images.clear();
@@ -1188,9 +1193,27 @@ private:
         std::vector<XrView> locatedViews(viewConfig_.size());
         for (auto &view : locatedViews) view.type = XR_TYPE_VIEW;
 
+        bool cinemaRedrawn = false;
         if (config.mode == VrDisplayMode::Cinema) {
-            if (!renderMpvToSwapchain(cinemaSwapchain_)) {
-                return failFrame("mpv render to cinema swapchain failed");
+            const uint64_t mpvUpdates = noteMpvFrameUpdate();
+            const bool cursorChanged = !cinemaCursorStateKnown_ ||
+                configCursorValid_ != lastCinemaCursorValid_ ||
+                (configCursorValid_ &&
+                    (std::abs(cursorU_ - lastCinemaCursorU_) >= 0.001f ||
+                     std::abs(cursorV_ - lastCinemaCursorV_) >= 0.001f));
+            cinemaRedrawn = !cinemaImageValid_ || mpvUpdates != 0 || cursorChanged;
+            if (cinemaRedrawn) {
+                if (!renderMpvToSwapchain(cinemaSwapchain_)) {
+                    return failFrame("mpv render to cinema swapchain failed");
+                }
+                cinemaImageValid_ = true;
+                cinemaCursorStateKnown_ = true;
+                lastCinemaCursorValid_ = configCursorValid_;
+                lastCinemaCursorU_ = cursorU_;
+                lastCinemaCursorV_ = cursorV_;
+            } else if (!cinemaImageReuseLogged_) {
+                log("OpenXR cinema frame cache active; reusing released image while content and pointer are unchanged");
+                cinemaImageReuseLogged_ = true;
             }
             quadLayer.space = xrSpace_;
             quadLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -1320,8 +1343,11 @@ private:
         endInfo.layerCount = static_cast<uint32_t>(layers.size());
         endInfo.layers = layers.data();
         result = xrEndFrame(xrSession_, &endInfo);
-        if (XR_SUCCEEDED(result)) mpv_render_context_report_swap(mpvRender_);
-        else lastFrameFailure_ = "xrEndFrame: " + xrError(xrInstance_, result);
+        if (XR_SUCCEEDED(result) && (cinemaRedrawn || config.mode == VrDisplayMode::Immersive)) {
+            mpv_render_context_report_swap(mpvRender_);
+        } else if (XR_FAILED(result)) {
+            lastFrameFailure_ = "xrEndFrame: " + xrError(xrInstance_, result);
+        }
         return XR_SUCCEEDED(result);
     }
 
@@ -1349,7 +1375,6 @@ private:
                 {MPV_RENDER_PARAM_FLIP_Y, &flipY},
                 {MPV_RENDER_PARAM_INVALID, nullptr},
             };
-            noteMpvFrameUpdate();
             renderResult = mpv_render_context_render(mpvRender_, params);
             if (renderResult < 0) {
                 lastFrameFailure_ = std::string("mpv cinema render: ") + mpv_error_string(renderResult);
@@ -2303,11 +2328,12 @@ private:
         return true;
     }
 
-    void noteMpvFrameUpdate() {
+    uint64_t noteMpvFrameUpdate() {
         const uint64_t updates = mpv_render_context_update(mpvRender_);
         if (updates & MPV_RENDER_UPDATE_FRAME) {
             videoFrameUpdateCount_.fetch_add(1, std::memory_order_relaxed);
         }
+        return updates;
     }
 
     void destroyOpenXr() {
@@ -2503,6 +2529,12 @@ private:
     bool lastCursorValid_ = false;
     bool shouldRenderKnown_ = false;
     bool lastShouldRender_ = false;
+    bool cinemaImageValid_ = false;
+    bool cinemaCursorStateKnown_ = false;
+    bool lastCinemaCursorValid_ = false;
+    bool cinemaImageReuseLogged_ = false;
+    float lastCinemaCursorU_ = 0.5f;
+    float lastCinemaCursorV_ = 0.5f;
     std::array<bool, 2> controllerTracked_{false, false};
     std::array<bool, 2> controllerTrackingKnown_{false, false};
     std::array<XrPosef, 2> controllerPoses_{};
