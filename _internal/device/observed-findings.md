@@ -17,6 +17,7 @@ These notes summarize user-supplied headset logs and reports. They are observati
 - Overlay composition used a 33 ms timer (~30Hz); pointer movement was throttled to 33 ms. These are plausible latency contributors, not proof they are the sole cause.
 - Hardware decoder reported `v4l2m2m-copy`; the log also included startup capture/timestamp and A/V desync messages and 17 dropped frames. It later reported zero decoder drops. Diagnose lag using the full timeline; do not infer software decode from stutter alone.
 - Previous renderer health timing included blocking `xrWaitFrame`, so it conflated runtime pacing and app render work. Separate wait time from render work when interpreting performance.
+- FramePlayerX is a native Steam Frame OpenXR reference using Vulkan; it exposes passthrough as an explicit blend-mode toggle (alpha blend on, opaque off). Its controller input binds the Valve Steam Frame interaction profile first, with fallback profiles. Nuvio currently uses OpenGL and must keep opaque blend selected to avoid forcing passthrough.
 
 ## Latest test report
 

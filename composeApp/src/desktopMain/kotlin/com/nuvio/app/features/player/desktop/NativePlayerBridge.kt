@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppVersionConfig
 import com.nuvio.app.core.storage.DesktopCache
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -237,9 +238,16 @@ internal object NativePlayerBridge {
     }
 
     private fun logLoadedLibrary(source: String, library: File) {
-        val sha256 = MessageDigest.getInstance("SHA-256")
-            .digest(library.readBytes())
-            .joinToString("") { byte -> "%02x".format(byte) }
+        val digest = MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(library.toPath()).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val sha256 = digest.digest().joinToString("") { byte -> "%02x".format(byte) }
         log.i {
             "native-player identity appVersion=${AppVersionConfig.DESKTOP_VERSION_NAME} " +
                 "source=$source path=${library.absolutePath} sha256=$sha256"
