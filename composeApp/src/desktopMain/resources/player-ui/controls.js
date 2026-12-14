@@ -4749,7 +4749,10 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   const x = Math.max(0, Math.min(1, Number(normalizedX))) * window.innerWidth;
   const y = Math.max(0, Math.min(1, Number(normalizedY))) * window.innerHeight;
   const target = document.elementFromPoint(x, y);
-  if (!target) return;
+  if (!target) {
+    if (click) send("vrPointerTarget", -1);
+    return;
+  }
   const base = {
     bubbles: true,
     cancelable: true,
