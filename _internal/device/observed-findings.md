@@ -36,6 +36,7 @@ These notes summarize user-supplied headset logs and reports. They are observati
 - Startup now logs app version, native-library source/path, SHA-256, and native compile timestamp/architecture to make the next package identity conclusive.
 - Build 107 (0.01.9) failed before packaging because a GitHub API file update truncated `player_bridge.cpp`. The full local file has been restored to the VR branch and its Git blob hash verified against the local checkout; rebuild from that corrected branch head.
 - Cinema now reuses its last released swapchain image when mpv reports no update and the controller pointer is stable, avoiding redundant full-resolution video renders each headset frame.
+- Immersive mode now retains the decoded video texture between libmpv frame updates while still reprojecting it for every headset pose; renderer health logs count mpv renders to compare against headset refreshes.
 
 ## Current user-reported issues to validate
 
