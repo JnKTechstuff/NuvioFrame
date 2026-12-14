@@ -3002,7 +3002,13 @@ JNIEXPORT jlong JNICALL NP(create)(
     const bool foundCodec = codecVersionSymbol && dladdr(codecVersionSymbol, &codecLibrary) != 0;
     appendHardwareDiagnosticLine(
         "info", "nuvio-runtime",
-        std::string("diagnostic-build=0.1.62-frame-vr mpv=") +
+        std::string("native-build=" __DATE__ "T" __TIME__ " arch=") +
+#if defined(__aarch64__)
+        "aarch64" +
+#else
+        "non-aarch64" +
+#endif
+        std::string(" mpv=") +
         (foundMpv && mpvLibrary.dli_fname ? mpvLibrary.dli_fname : "unresolved") +
         " avcodec=" +
         (foundCodec && codecLibrary.dli_fname ? codecLibrary.dli_fname : "unresolved"));

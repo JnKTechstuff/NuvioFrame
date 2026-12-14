@@ -27,9 +27,11 @@ These notes summarize user-supplied headset logs and reports. They are observati
 - Added queued/dispatched/UI-target click diagnostics to distinguish native input delivery from WebKit hit testing. Verify a click reaches a real control in the next device run.
 - The latest log showed intermittent renderer work near 35–39 ms, 54 dropped video frames, and zero decoder drops. Hardware decoding is active, but output pacing/transfer remain under investigation.
 
-## `steamframe-hwdec (3).log` build match
+## `steamframe-hwdec (3).log` build identity
 
-- The supplied log still reports the old `cinema-overlay=enabled` mode and 3408×1704 cinema swapchain. Build 106 source should report opaque environment blend and a cinema surface capped at 2048. This log does not verify build 106; check the installed Flatpak version before attributing the repeated symptoms to its changes.
+- User confirmed this test used build 0.01.8. However, the log reports `cinema-overlay=enabled` and a 3408×1704 cinema swapchain; build 106 source should report opaque environment blend and a cinema surface capped at 2048.
+- Build 106 Actions logs confirm the ARM64 renderer compile and Flatpak packaging both ran successfully. The app version and loaded native-library contents therefore disagree; investigate which installed/package resource is actually loaded before treating this as a renderer regression.
+- Startup now logs app version, native-library source/path, SHA-256, and native compile timestamp/architecture to make the next package identity conclusive.
 
 ## Current user-reported issues to validate
 
