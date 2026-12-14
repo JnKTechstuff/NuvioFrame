@@ -27,6 +27,10 @@ These notes summarize user-supplied headset logs and reports. They are observati
 - Added queued/dispatched/UI-target click diagnostics to distinguish native input delivery from WebKit hit testing. Verify a click reaches a real control in the next device run.
 - The latest log showed intermittent renderer work near 35–39 ms, 54 dropped video frames, and zero decoder drops. Hardware decoding is active, but output pacing/transfer remain under investigation.
 
+## `steamframe-hwdec (3).log` build match
+
+- The supplied log still reports the old `cinema-overlay=enabled` mode and 3408×1704 cinema swapchain. Build 106 source should report opaque environment blend and a cinema surface capped at 2048. This log does not verify build 106; check the installed Flatpak version before attributing the repeated symptoms to its changes.
+
 ## Current user-reported issues to validate
 
 1. VR UI interaction is unreliable or absent.
