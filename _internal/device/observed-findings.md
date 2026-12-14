@@ -33,6 +33,7 @@ These notes summarize user-supplied headset logs and reports. They are observati
 - User confirmed this test used build 0.01.8. However, the log reports `cinema-overlay=enabled` and a 3408×1704 cinema swapchain; build 106 source should report opaque environment blend and a cinema surface capped at 2048.
 - Build 106 Actions logs confirm the ARM64 renderer compile and Flatpak packaging both ran successfully. The app version and loaded native-library contents therefore disagree; investigate which installed/package resource is actually loaded before treating this as a renderer regression.
 - Startup now logs app version, native-library source/path, SHA-256, and native compile timestamp/architecture to make the next package identity conclusive.
+- Build 107 (0.01.9) failed before packaging because a GitHub API file update truncated `player_bridge.cpp`. The full local file has been restored to the VR branch and its Git blob hash verified against the local checkout; rebuild from that corrected branch head.
 
 ## Current user-reported issues to validate
 
