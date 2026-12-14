@@ -35,4 +35,9 @@ This file preserves major project facts if the chat is lost. Update it only for 
 
 ## Build 100 keypoint — VR renderer compile fix
 
-Build 100 failed in `buildLinuxPlayerBridge`: visibility and cursor-transition diagnostics referenced four missing renderer state fields. Added those fields before retrying as `0.01.4.5.1`. The engine build and setup steps passed; Flatpak packaging did not run.
+Build 100 failed in `buildLinuxPlayerBridge`: visibility and cursor-transition diagnostics referenced four missing renderer state fields. Added those fields before retrying as `0.01.5`. The engine build and setup steps passed; Flatpak packaging did not run.
+
+
+## Build 101 keypoint — version format
+
+The retry stopped at Gradle package validation because `0.01.4.5.1` has five numeric components. Use the requested `0.01.5` format. Build 100's compiler failure was the four missing VR logging state fields; those are now present on the VR branch.
