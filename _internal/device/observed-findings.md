@@ -40,6 +40,9 @@ These notes summarize user-supplied headset logs and reports. They are observati
 - OpenXR controller bindings now suggest the full binding set once per profile (as required by OpenXR), including both Steam Frame trigger click and analog value; prior per-path probes could replace earlier bindings and leave aim/UI input unbound.
 - Runtime controller model pose loss is now logged from the first invalid pose, with OpenXR result and per-axis tracking-valid flags; previously an initially unavailable model could be skipped without a reason.
 - Native VR UI click queue, WebView dispatch dimensions, and clicked target category are now written to normal logs for device-side input diagnosis.
+- Build 109 (`0.01.11`, commit `c328e7d`) completed successfully and uploaded the ARM64 Flatpak artifact. It includes the binding, rendering-cadence, pose-diagnostic, and opaque-blend changes above; no headset result exists yet for this build.
+- Khronos documentation confirms runtime interaction models are assets the application renders, not SteamVR's compositor controller overlay. Current implementation submits its own alpha projection layer containing SteamVR-provided model assets; compare visually on device before changing the approach.
+- FramePlayerX's current documented pipeline uses Vulkan and decoder buffers directly, with unchanged content not redrawn. NuvioFrame's mpv/OpenGL path remains a potential performance architecture gap; do not infer root cause without frame/render timing from a current-build headset log.
 
 ## Current user-reported issues to validate
 
