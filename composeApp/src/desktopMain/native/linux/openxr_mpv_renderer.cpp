@@ -1073,10 +1073,16 @@ private:
         createInfo.arraySize = 1;
         createInfo.mipCount = 1;
         XrResult result = xrCreateSwapchain(xrSession_, &createInfo, &swapchain.handle);
-        if (XR_FAILED(result)) return failXr(error, "create controller overlay swapchain", result);
+        if (XR_FAILED(result)) {
+            failXr(error, "create controller overlay swapchain", result);
+            return result;
+        }
         uint32_t count = 0;
         result = xrEnumerateSwapchainImages(swapchain.handle, 0, &count, nullptr);
-        if (XR_FAILED(result)) return failXr(error, "enumerate controller overlay images", result);
+        if (XR_FAILED(result)) {
+            failXr(error, "enumerate controller overlay images", result);
+            return result;
+        }
         if (count == 0) {
             if (error) *error = "OpenXR created a controller overlay swapchain with no images";
             return XR_ERROR_RUNTIME_FAILURE;
@@ -1085,7 +1091,10 @@ private:
         for (auto &image : swapchain.images) image.type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR;
         result = xrEnumerateSwapchainImages(swapchain.handle, count, &count,
             reinterpret_cast<XrSwapchainImageBaseHeader *>(swapchain.images.data()));
-        if (XR_FAILED(result)) return failXr(error, "read controller overlay images", result);
+        if (XR_FAILED(result)) {
+            failXr(error, "read controller overlay images", result);
+            return result;
+        }
         return XR_SUCCESS;
     }
 
@@ -1223,7 +1232,7 @@ private:
                 projectionLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                 for (uint32_t eye = 0; eye < count; ++eye) {
                     uint32_t imageIndex = 0;
-                    const auto &swapchain = controllerSwapchains_[eye];
+                    auto &swapchain = controllerSwapchains_[eye];
                     if (!acquireSwapchainImage(swapchain, &imageIndex)) {
                         return failFrame("acquire controller overlay swapchain image failed");
                     }
