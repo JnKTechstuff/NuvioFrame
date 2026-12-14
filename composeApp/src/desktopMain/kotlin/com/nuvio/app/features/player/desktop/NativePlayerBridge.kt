@@ -1,8 +1,10 @@
 package com.nuvio.app.features.player.desktop
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.build.AppVersionConfig
 import com.nuvio.app.core.storage.DesktopCache
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal interface NativePlayerEventSink {
@@ -209,6 +211,7 @@ internal object NativePlayerBridge {
             loadNativeRuntimeDependencies(platform, packagedLibrary.parentFile)
             System.load(packagedLibrary.absolutePath)
             nativeLibraryDirectory = packagedLibrary.parentFile
+            logLoadedLibrary("application-resources", packagedLibrary)
             return
         }
         findLocalBuildLibrary(platformDir, libraryName)?.let { localLibrary ->
@@ -216,6 +219,7 @@ internal object NativePlayerBridge {
             loadNativeRuntimeDependencies(platform, localLibrary.parentFile)
             System.load(localLibrary.absolutePath)
             nativeLibraryDirectory = localLibrary.parentFile
+            logLoadedLibrary("local-build", localLibrary)
             return
         }
 
@@ -229,6 +233,17 @@ internal object NativePlayerBridge {
         loadNativeRuntimeDependencies(platform, directory)
         System.load(directory.resolve(libraryName).absolutePath)
         nativeLibraryDirectory = directory
+        logLoadedLibrary("bundled-resource-cache", directory.resolve(libraryName))
+    }
+
+    private fun logLoadedLibrary(source: String, library: File) {
+        val sha256 = MessageDigest.getInstance("SHA-256")
+            .digest(library.readBytes())
+            .joinToString("") { byte -> "%02x".format(byte) }
+        log.i {
+            "native-player identity appVersion=${AppVersionConfig.DESKTOP_VERSION_NAME} " +
+                "source=$source path=${library.absolutePath} sha256=$sha256"
+        }
     }
 
     private fun findPackagedApplicationLibrary(platformDir: String, libraryName: String): File? {
