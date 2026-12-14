@@ -23,8 +23,8 @@ An unofficial [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop) fork f
 | Feature | Status | What it does |
 | --- | --- | --- |
 | **Native Steam Frame build** | Testing | Runs as a Linux ARM64 Flatpak on the headset, without Android or live CPU architecture translation. |
-| **Hardware video decoding** | Testing | Uses the Snapdragon's Qualcomm Iris decoder through V4L2 M2M for supported streams. |
-| **Vulkan playback** | Testing | Prefers Vulkan rendering on Steam Frame. A 4K HEVC headset test with hardware decoding reported smooth playback. |
+| **Hardware video decoding** | Testing | Uses Qualcomm Iris through V4L2 M2M when mpv and the stream support it; diagnostics report the active decoder. |
+| **Native Vulkan VR rendering** | In development | A shared Vulkan path is being built for OpenXR cinema and immersive playback. |
 | **Bring your own sources** | Available from Nuvio Desktop | Browse your media with artwork, subtitles, playback controls, and saved progress. |
 | **Immersive VR video** | In development | Native OpenXR playback for 180° and 360° video, with mono and stereo layouts. |
 
@@ -32,7 +32,7 @@ An unofficial [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop) fork f
 
 NuvioFrame's main goal is to make video feel at home in the Steam Frame headset. The VR player is being built as a **native Linux OpenXR experience**. The first target is head-tracked 180° and 360° playback; stereo side-by-side and top-bottom layouts follow the same native path.
 
-The current VR work detects video layouts and checks for an OpenXR runtime. It does **not** yet display video immersively. Until the VR player is ready, media plays on the existing flat screen.
+OpenXR launch, video playback, and return to flat mode have been observed on device. Controller pointing, frame pacing, and reliable immersive rendering are still being fixed. The active VR renderer is currently OpenGL; Vulkan is not yet active in the player.
 
 ## Install
 
