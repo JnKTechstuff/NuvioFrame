@@ -606,24 +606,23 @@ private:
             XrPath profilePath = XR_NULL_PATH;
             if (!makePath(profile, &profilePath)) continue;
             std::vector<XrActionSuggestedBinding> profileBindings;
+            std::vector<std::string> candidatePaths;
             for (size_t hand = 0; hand < handPaths_.size(); ++hand) {
                 const char *handName = hand == 0 ? "left" : "right";
                 const std::string prefix = std::string("/user/hand/") + handName;
                 const bool simple = std::strcmp(profile, "/interaction_profiles/khr/simple_controller") == 0;
-                const char *components[] = {"/input/aim/pose", simple ? "/input/select/click" : "/input/trigger/value"};
-                XrAction actions[] = {aimAction_, simple ? selectAction_ : triggerAction_};
-                for (size_t component = 0; component < 2; ++component) {
-                    const std::string fullPath = prefix + components[component];
+                struct BindingCandidate { const char *component; XrAction action; };
+                std::vector<BindingCandidate> candidates{
+                    {"/input/aim/pose", aimAction_},
+                    {simple ? "/input/select/click" : "/input/trigger/click", selectAction_},
+                };
+                if (!simple) candidates.push_back({"/input/trigger/value", triggerAction_});
+                for (const auto &candidateBinding : candidates) {
+                    const std::string fullPath = prefix + candidateBinding.component;
                     XrPath path = XR_NULL_PATH;
                     if (!makePath(fullPath.c_str(), &path)) continue;
-                    XrActionSuggestedBinding candidate{actions[component], path};
-                    XrInteractionProfileSuggestedBinding probe{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-                    probe.interactionProfile = profilePath;
-                    probe.countSuggestedBindings = 1;
-                    probe.suggestedBindings = &candidate;
-                    const XrResult probeResult = xrSuggestInteractionProfileBindings(xrInstance_, &probe);
-                    if (XR_SUCCEEDED(probeResult)) profileBindings.push_back(candidate);
-                    else appendControllerBindingFailure(profile, fullPath, probeResult);
+                    profileBindings.push_back({candidateBinding.action, path});
+                    candidatePaths.push_back(fullPath);
                 }
             }
             if (!profileBindings.empty()) {
@@ -633,17 +632,20 @@ private:
                 suggested.suggestedBindings = profileBindings.data();
                 const XrResult bindingResult = xrSuggestInteractionProfileBindings(xrInstance_, &suggested);
                 log(std::string("OpenXR controller bindings profile=") + profile +
+                    " count=" + std::to_string(profileBindings.size()) +
                     " result=" + xrError(xrInstance_, bindingResult));
-                hasBindings |= XR_SUCCEEDED(bindingResult);
+                if (XR_SUCCEEDED(bindingResult)) {
+                    hasBindings = true;
+                } else {
+                    for (const auto &path : candidatePaths) {
+                        log(std::string("OpenXR controller binding candidate profile=") + profile +
+                            " path=" + path);
+                    }
+                }
             }
         }
         if (!hasBindings) log("OpenXR controller actions have no accepted interaction-profile bindings");
         return hasBindings;
-    }
-
-    void appendControllerBindingFailure(const char *profile, const std::string &path, XrResult result) {
-        log(std::string("OpenXR controller binding rejected profile=") + profile +
-            " path=" + path + " result=" + xrError(xrInstance_, result));
     }
 
     template <typename Function>
