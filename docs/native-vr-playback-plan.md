@@ -86,3 +86,8 @@ The ARM64 build validates compilation and packaging. The Build 94 FFmpeg log sho
 5. Check frame pacing and decoder diagnostics during a short headset run. Stop and revert to flat mode if the runtime reports an error.
 
 The UV clips in the local test pack are intentionally not committed to the repository; they are test fixtures for the renderer and projection mapping only.
+
+
+### Controller display and session exit findings
+
+Build 99 confirms the Steam Frame right trigger and aim pose are active. The OpenXR renderer previously had no controller visuals in cinema mode, skipped action sync when `shouldRender` was false, and used half the panel yaw when projecting controller rays onto cinema controls. Draw tracked controller bodies and laser rays in a transparent projection layer, keep action sync before the no-render return, and use the full yaw for screen-local ray transforms. On VR exit, switch mpv to `gpu` and verify the output while the libmpv render context is still alive, then stop the renderer and refresh playback. The headset log shows `current-vo=n/a` after the previous shutdown order. Headset validation remains required.

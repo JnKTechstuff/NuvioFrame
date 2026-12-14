@@ -737,6 +737,11 @@ private:
             if (error) *error = "Steam Frame OpenXR runtime does not support opaque composition";
             return false;
         }
+        compositionBlendMode_ = std::find(blendModes.begin(), blendModes.end(),
+            XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) != blendModes.end()
+                ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        log(std::string("OpenXR controller visuals=tracked-body+laser cinema-overlay=") +
+            (compositionBlendMode_ == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND ? "enabled" : "unavailable-alpha-blend"));
         if (!framebuffer_) glGenFramebuffers(1, &framebuffer_);
         if (config.mode == VrDisplayMode::Cinema && !ensureCinemaSwapchain(config, error)) return false;
         if (config.mode == VrDisplayMode::Immersive && !ensureImmersiveResources(config, error)) return false;
@@ -958,7 +963,7 @@ private:
         auto failFrame = [this, &frameState](const std::string &reason) {
             XrFrameEndInfo emptyEndInfo{XR_TYPE_FRAME_END_INFO};
             emptyEndInfo.displayTime = frameState.predictedDisplayTime;
-            emptyEndInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            emptyEndInfo.environmentBlendMode = compositionBlendMode_;
             const XrResult endResult = xrEndFrame(xrSession_, &emptyEndInfo);
             lastFrameFailure_ = lastFrameFailure_.empty() ? reason : reason + "; " + lastFrameFailure_;
             if (XR_FAILED(endResult)) {
@@ -966,16 +971,24 @@ private:
             }
             return false;
         };
+        // Controller input remains useful while the runtime suppresses eye
+        // rendering (for example while the headset is not presenting this
+        // session). Sync actions before the shouldRender early return.
+        updateControllerInput(frameState.predictedDisplayTime, config);
+        if (!shouldRenderKnown_ || lastShouldRender_ != frameState.shouldRender) {
+            lastShouldRender_ = frameState.shouldRender;
+            shouldRenderKnown_ = true;
+            log(std::string("OpenXR frame visibility should-render=") +
+                (frameState.shouldRender ? "yes" : "no"));
+        }
         if (!frameState.shouldRender) {
             XrFrameEndInfo emptyEndInfo{XR_TYPE_FRAME_END_INFO};
             emptyEndInfo.displayTime = frameState.predictedDisplayTime;
-            emptyEndInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            emptyEndInfo.environmentBlendMode = compositionBlendMode_;
             result = xrEndFrame(xrSession_, &emptyEndInfo);
             if (XR_FAILED(result)) lastFrameFailure_ = "xrEndFrame(no-render): " + xrError(xrInstance_, result);
             return XR_SUCCEEDED(result);
         }
-        updateControllerInput(frameState.predictedDisplayTime, config);
-
         std::vector<XrCompositionLayerBaseHeader *> layers;
         XrCompositionLayerProjection projectionLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
         XrCompositionLayerQuad quadLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -1004,6 +1017,55 @@ private:
                                       static_cast<float>(config.videoHeight);
             quadLayer.size = {config.widthMeters, config.widthMeters / videoAspect};
             layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&quadLayer));
+            if (compositionBlendMode_ == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) {
+                XrViewState viewState{XR_TYPE_VIEW_STATE};
+                XrViewLocateInfo locateInfo{XR_TYPE_VIEW_LOCATE_INFO};
+                locateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                locateInfo.displayTime = frameState.predictedDisplayTime;
+                locateInfo.space = xrSpace_;
+                uint32_t count = 0;
+                result = xrLocateViews(xrSession_, &locateInfo, &viewState,
+                                       static_cast<uint32_t>(locatedViews.size()), &count,
+                                       locatedViews.data());
+                if (XR_FAILED(result) || count != locatedViews.size() ||
+                    (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) == 0 ||
+                    (viewState.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) == 0) {
+                    std::string locateFailure = XR_FAILED(result) ? xrError(xrInstance_, result)
+                        : "view count or pose flags invalid";
+                    return failFrame("xrLocateViews for controller overlay: " + locateFailure);
+                }
+                projectionLayer.space = xrSpace_;
+                projectionLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                for (uint32_t eye = 0; eye < count; ++eye) {
+                    uint32_t imageIndex = 0;
+                    if (!acquireSwapchainImage(eye, &imageIndex)) {
+                        return failFrame("acquire controller overlay swapchain image failed");
+                    }
+                    const auto &swapchain = swapchains_[eye];
+                    if (!renderControllerOverlayEye(swapchain.images[imageIndex].image,
+                                                    swapchain, locatedViews[eye])) {
+                        XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                        xrReleaseSwapchainImage(swapchain.handle, &releaseInfo);
+                        return failFrame("controller overlay render failed for eye " + std::to_string(eye));
+                    }
+                    XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                    result = xrReleaseSwapchainImage(swapchain.handle, &releaseInfo);
+                    if (XR_FAILED(result)) {
+                        return failFrame("release controller overlay swapchain: " + xrError(xrInstance_, result));
+                    }
+                    auto &view = projectionViews[eye];
+                    view.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+                    view.pose = locatedViews[eye].pose;
+                    view.fov = locatedViews[eye].fov;
+                    view.subImage.swapchain = swapchain.handle;
+                    view.subImage.imageRect.offset = {0, 0};
+                    view.subImage.imageRect.extent = {
+                        static_cast<int32_t>(swapchain.width), static_cast<int32_t>(swapchain.height)};
+                }
+                projectionLayer.viewCount = count;
+                projectionLayer.views = projectionViews.data();
+                layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&projectionLayer));
+            }
         } else {
             XrViewState viewState{XR_TYPE_VIEW_STATE};
             XrViewLocateInfo locateInfo{XR_TYPE_VIEW_LOCATE_INFO};
@@ -1055,7 +1117,7 @@ private:
 
         XrFrameEndInfo endInfo{XR_TYPE_FRAME_END_INFO};
         endInfo.displayTime = frameState.predictedDisplayTime;
-        endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        endInfo.environmentBlendMode = compositionBlendMode_;
         endInfo.layerCount = static_cast<uint32_t>(layers.size());
         endInfo.layers = layers.data();
         result = xrEndFrame(xrSession_, &endInfo);
@@ -1215,6 +1277,7 @@ private:
                 continue;
             }
             setControllerTracking(hand, true);
+            controllerPoses_[hand] = location.pose;
             if (hand == 1) {
                 const auto &q = location.pose.orientation;
                 controllerAimDirection_ = {
@@ -1229,6 +1292,15 @@ private:
             } else if (hand == 1 && config.mode == VrDisplayMode::Immersive) {
                 updateImmersiveCursor(config);
             }
+        }
+        if (!cursorValidityKnown_ || lastCursorValid_ != configCursorValid_) {
+            cursorValidityKnown_ = true;
+            lastCursorValid_ = configCursorValid_;
+            log(std::string("Steam Frame controller pointer target=") +
+                (configCursorValid_ ? "hit" : "miss") +
+                " mode=" + std::to_string(static_cast<int>(config.mode)) +
+                (configCursorValid_ ? " u=" + std::to_string(cursorU_) +
+                                      " v=" + std::to_string(cursorV_) : ""));
         }
         if (rightSelectPressed) {
             if (config.mode != VrDisplayMode::Flat && configCursorValid_ && pointer_) {
@@ -1294,8 +1366,7 @@ private:
     }
 
     void updateCinemaCursor(const XrPosef &aim, const VrPlaybackConfig &config) {
-        const float halfYaw = config.yawRadians * 0.5f;
-        const float c = std::cos(halfYaw), s = std::sin(halfYaw);
+        const float c = std::cos(config.yawRadians), s = std::sin(config.yawRadians);
         const XrVector3f center{-std::sin(config.yawRadians) * config.distanceMeters,
                                 config.verticalOffsetMeters,
                                 -std::cos(config.yawRadians) * config.distanceMeters};
@@ -1418,6 +1489,118 @@ private:
         return index < swapchains_.size() && acquireSwapchainImage(swapchains_[index], imageIndex);
     }
 
+    static void drawControllerEllipsoid(float rx, float ry, float rz) {
+        constexpr int rings = 8;
+        constexpr int segments = 12;
+        for (int ring = 0; ring < rings; ++ring) {
+            const float a0 = -1.57079632679f + 3.14159265359f * ring / rings;
+            const float a1 = -1.57079632679f + 3.14159265359f * (ring + 1) / rings;
+            glBegin(GL_QUAD_STRIP);
+            for (int segment = 0; segment <= segments; ++segment) {
+                const float theta = 6.28318530718f * segment / segments;
+                const float cosTheta = std::cos(theta), sinTheta = std::sin(theta);
+                glVertex3f(rx * std::cos(a0) * cosTheta, ry * std::sin(a0), rz * std::cos(a0) * sinTheta);
+                glVertex3f(rx * std::cos(a1) * cosTheta, ry * std::sin(a1), rz * std::cos(a1) * sinTheta);
+            }
+            glEnd();
+        }
+    }
+
+    static void multiplyInversePose(const XrPosef &pose) {
+        const auto &q = pose.orientation;
+        const float sinHalf = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
+        if (sinHalf > 1e-6f) {
+            const float angle = 2.0f * std::atan2(sinHalf, q.w) * 57.2957795131f;
+            glRotatef(angle, -q.x / sinHalf, -q.y / sinHalf, -q.z / sinHalf);
+        }
+        glTranslatef(-pose.position.x, -pose.position.y, -pose.position.z);
+    }
+
+    void drawTrackedControllers(const XrView &view) {
+        if (!controllerTracked_[0] && !controllerTracked_[1]) return;
+        glPushAttrib(GL_ALL_ATTRIB_BITS);
+        const float nearPlane = 0.05f;
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadIdentity();
+        glFrustum(std::tan(view.fov.angleLeft) * nearPlane,
+                  std::tan(view.fov.angleRight) * nearPlane,
+                  std::tan(view.fov.angleDown) * nearPlane,
+                  std::tan(view.fov.angleUp) * nearPlane,
+                  nearPlane, 30.0f);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        multiplyInversePose(view.pose);
+        glDisable(GL_TEXTURE_2D);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(0);
+        for (size_t hand = 0; hand < controllerTracked_.size(); ++hand) {
+            if (!controllerTracked_[hand]) continue;
+            const XrPosef &pose = controllerPoses_[hand];
+            glPushMatrix();
+            glTranslatef(pose.position.x, pose.position.y, pose.position.z);
+            const auto &q = pose.orientation;
+            const float sinHalf = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
+            if (sinHalf > 1e-6f) {
+                glRotatef(2.0f * std::atan2(sinHalf, q.w) * 57.2957795131f,
+                          q.x / sinHalf, q.y / sinHalf, q.z / sinHalf);
+            }
+            // Monotone native silhouette of each tracked Steam Frame controller.
+            glColor4f(0.79f, 0.83f, 0.87f, 1.0f);
+            glPushMatrix();
+            glTranslatef(0.0f, 0.0f, 0.047f);
+            drawControllerEllipsoid(0.036f, 0.014f, 0.040f);
+            glPopMatrix();
+            glPushMatrix();
+            glTranslatef(0.0f, -0.052f, 0.072f);
+            glRotatef(-9.0f, 1.0f, 0.0f, 0.0f);
+            drawControllerEllipsoid(0.021f, 0.052f, 0.024f);
+            glPopMatrix();
+            glColor4f(0.20f, 0.24f, 0.28f, 1.0f);
+            glPushMatrix();
+            glTranslatef(hand == 0 ? -0.016f : 0.016f, 0.012f, 0.045f);
+            drawControllerEllipsoid(0.008f, 0.004f, 0.008f);
+            glPopMatrix();
+            glLineWidth(2.0f);
+            glColor4f(0.15f, 0.95f, 0.78f, 0.9f);
+            glBegin(GL_LINES);
+            glVertex3f(0.0f, 0.0f, 0.0f);
+            glVertex3f(0.0f, 0.0f, -15.0f);
+            glEnd();
+            glPopMatrix();
+        }
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glMatrixMode(GL_MODELVIEW);
+        glPopAttrib();
+    }
+
+    bool renderControllerOverlayEye(GLuint image, const Swapchain &swapchain, const XrView &view) {
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            lastFrameFailure_ = "controller overlay framebuffer incomplete";
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            return false;
+        }
+        glViewport(0, 0, static_cast<GLsizei>(swapchain.width), static_cast<GLsizei>(swapchain.height));
+        glPushAttrib(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        drawTrackedControllers(view);
+        glPopAttrib();
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        const GLenum glError = glGetError();
+        if (glError != GL_NO_ERROR) lastFrameFailure_ = "OpenGL controller overlay error=" + std::to_string(glError);
+        return glError == GL_NO_ERROR;
+    }
+
     bool renderProjectionEye(GLuint image, const Swapchain &swapchain, const XrView &view,
                              uint32_t eye, const VrPlaybackConfig &config) {
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
@@ -1453,6 +1636,7 @@ private:
         glVertex2f(1.0f, 1.0f);
         glVertex2f(-1.0f, 1.0f);
         glEnd();
+        drawTrackedControllers(view);
         glUseProgram(0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         const GLenum glError = glGetError();
@@ -1669,6 +1853,7 @@ private:
     XrSystemId xrSystem_ = XR_NULL_SYSTEM_ID;
     XrSession xrSession_ = XR_NULL_HANDLE;
     XrSpace xrSpace_ = XR_NULL_HANDLE;
+    XrEnvironmentBlendMode compositionBlendMode_ = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     XrActionSet actionSet_ = XR_NULL_HANDLE;
     XrAction aimAction_ = XR_NULL_HANDLE;
     XrAction selectAction_ = XR_NULL_HANDLE;
@@ -1704,6 +1889,7 @@ private:
     bool controllerSyncErrorLogged_ = false;
     std::array<bool, 2> controllerTracked_{false, false};
     std::array<bool, 2> controllerTrackingKnown_{false, false};
+    std::array<XrPosef, 2> controllerPoses_{};
     std::array<bool, 2> selectActionActive_{false, false};
     std::array<bool, 2> selectActionKnown_{false, false};
     std::array<bool, 2> selectActionErrorLogged_{false, false};

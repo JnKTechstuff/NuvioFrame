@@ -3437,11 +3437,25 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
     };
     if (mode == 0) {
         if (!p->vrRenderer) return JNI_TRUE;
-        // Free mpv's render API before returning to the baseline GPU VO. This
-        // avoids changing video outputs while the OpenGL render context is live.
+        // Switch the VO while libmpv's render context is still alive. The
+        // renderer is stopped immediately afterward, before playback refresh.
+        const int gpuResult = mpv_set_property_string(p->mpv, "options/vo", "gpu");
+        const bool gpuReady = gpuResult >= 0 && waitForVideoOutput(p->mpv, "gpu");
+        if (!gpuReady) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr",
+                "event=EXIT_GPU_SWITCH_FAILED result=" + std::to_string(gpuResult) +
+                " current-vo=" + diagnosticProperty(p->mpv, "current-vo"));
+        }
         p->vrRenderer->stop();
         p->vrRenderer.reset();
-        if (!restoreGpuOutput("EXIT_FALLBACK")) return JNI_TRUE;
+        if (!gpuReady) {
+            if (!restoreGpuOutput("EXIT_FALLBACK")) return JNI_TRUE;
+        } else if (!refreshPlaybackAfterOutputChange(p, "gpu")) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr",
+                "event=EXIT_PLAYBACK_REFRESH_FAILED vo=" + diagnosticProperty(p->mpv, "current-vo"));
+            keepFlatRendererIfNeeded();
+            return JNI_TRUE;
+        }
         appendHardwareDiagnosticLine("info", "nuvio-vr", "event=EXIT_COMPLETE vo=gpu");
         return JNI_TRUE;
     }
