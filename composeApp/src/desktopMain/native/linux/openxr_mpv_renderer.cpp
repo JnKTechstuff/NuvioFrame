@@ -1902,6 +1902,10 @@ private:
     std::array<bool, 2> aimActionErrorLogged_{false, false};
     std::array<XrPath, 2> currentInteractionProfiles_{XR_NULL_PATH, XR_NULL_PATH};
     std::array<bool, 2> interactionProfileQueried_{false, false};
+    bool cursorValidityKnown_ = false;
+    bool lastCursorValid_ = false;
+    bool shouldRenderKnown_ = false;
+    bool lastShouldRender_ = false;
     bool configCursorValid_ = false;
     float cursorU_ = 0.5f;
     float cursorV_ = 0.5f;

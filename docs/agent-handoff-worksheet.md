@@ -31,3 +31,8 @@ This file preserves major project facts if the chat is lost. Update it only for 
 - Remaining device validation: flat playback orientation and hardware decode; cinema and immersive playback; controller tracking and input; seeking; and returning to flat mode. CI success proves packaging only, not headset behavior.
 
 - Build 99 (0.01.4.4) confirms Frame trigger and aim actions arrive, but controller visuals are absent and the pointer misses rotated cinema targets; OpenXR later suppresses rendering and exits. Keep action sync before the `shouldRender` branch, draw tracked body/ray overlays, transform cinema rays by the full yaw, and switch mpv back to `gpu` before releasing the render context.
+
+
+## Build 100 keypoint — VR renderer compile fix
+
+Build 100 failed in `buildLinuxPlayerBridge`: visibility and cursor-transition diagnostics referenced four missing renderer state fields. Added those fields before retrying as `0.01.4.5.1`. The engine build and setup steps passed; Flatpak packaging did not run.
