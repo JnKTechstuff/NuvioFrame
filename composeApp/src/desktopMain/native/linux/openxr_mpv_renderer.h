@@ -30,6 +30,7 @@ struct VrPlaybackConfig {
     float yawRadians = 0.0f;
     int videoWidth = 4096;
     int videoHeight = 2048;
+    float videoAspect = 0.0f;
 };
 
 class OpenXrMpvRenderer {

@@ -11,7 +11,7 @@ Valve documents the Steam Frame controller profile as `XR_VALVE_frame_controller
 
 ## Runtime-provided controller models
 
-SteamVR can advertise `XR_EXT_render_model` and `XR_EXT_interaction_render_model`. These extensions expose runtime-associated device model assets and state for applications to render. They do not automatically add SteamVR's system controller overlay to an application's scene. To display the exact Steam Frame model in NuvioFrame, the app needs to query the extension, load its glTF asset, track its node state, and render it efficiently.
+SteamVR can advertise `XR_EXT_render_model` and `XR_EXT_interaction_render_model`. These extensions expose runtime-associated device model assets and state for applications to render. They do not automatically add SteamVR's system controller overlay to an application's scene. To display the exact Steam Frame model in NuvioFrame, the app needs to query the extension, load its glTF asset, track its node state, and render it efficiently. The OpenXR spec defines these as app-rendered assets; a true SteamVR compositor/system overlay is a separate runtime-owned UI surface and is not provided by these model extensions. Current NuvioFrame code loads the runtime GLB and draws it in its own alpha projection layer. Verify its appearance on device before pursuing a different API.
 
 - Khronos OpenXR reference: https://registry.khronos.org/OpenXR/specs/1.1/man/html/XR_EXT_interaction_render_model.html
 - Khronos OpenXR specification PDF: https://registry.khronos.org/OpenXR/specs/1.1/xrspec.pdf
@@ -27,6 +27,8 @@ Build-host header compatibility is a concern: Ubuntu Noble's packaged `libopenxr
 ## Native target and graphics
 
 Steam Frame supports native Linux ARM64 application deployment. The project targets Linux ARM64 + OpenXR and a native libmpv render path, not an Android package or compatibility layer.
+
+FramePlayerX reports a native Vulkan renderer with video frames sourced directly from decoder buffers, and avoids redrawing unchanged content. This is an architectural performance reference, not a drop-in fix: NuvioFrame embeds libmpv through OpenGL. Compare per-frame render cost, decoder-to-render copies, and compositor frame timing before deciding whether a renderer migration is warranted.
 
 - Valve engine guidance: https://partner.steamgames.com/doc/steamhardware/steamframe/engines/custom
 - Valve deployment guidance: https://partner.steamgames.com/doc/steamhardware/steamframe/loadgames

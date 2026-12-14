@@ -4751,7 +4751,7 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   const target = document.elementFromPoint(x, y);
   if (!target) {
     if (click) send("vrPointerTarget", -1);
-    return;
+    return -1;
   }
   const base = {
     bubbles: true,
@@ -4766,14 +4766,14 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   };
   target.dispatchEvent(new PointerEvent("pointermove", base));
   target.dispatchEvent(new MouseEvent("mousemove", base));
-  if (!click) return;
+  if (!click) return 0;
   const range = target.closest('input[type="range"]');
   const button = target.closest("button");
   const targetKind = range ? 2 : button ? 1 : target.closest("#seek, .progress, .volume-control, [data-command], a") ? 3 : 0;
   send("vrPointerTarget", targetKind);
   if (range) {
     const rect = range.getBoundingClientRect();
-    if (rect.width <= 0) return;
+    if (rect.width <= 0) return -2;
     const min = Number(range.min) || 0;
     const max = Number(range.max) || 100;
     range.value = String(min + (max - min) * Math.max(0, Math.min(1, (x - rect.left) / rect.width)));
@@ -4788,18 +4788,19 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
       range.dispatchEvent(new Event("input", { bubbles: true }));
       range.dispatchEvent(new Event("change", { bubbles: true }));
     }
-    return;
+    return targetKind;
   }
   if (button) {
     const pointerOptions = { ...base, buttons: 1 };
     button.dispatchEvent(new PointerEvent("pointerdown", pointerOptions));
     button.dispatchEvent(new PointerEvent("pointerup", base));
     button.click();
-    return;
+    return targetKind;
   }
   // Seek bars and other custom controls depend on a pointer press/release
   // sequence. A synthetic click alone does not activate their handlers.
   target.dispatchEvent(new PointerEvent("pointerdown", { ...base, buttons: 1 }));
   target.dispatchEvent(new PointerEvent("pointerup", base));
   target.dispatchEvent(new MouseEvent("click", { ...base, detail: 1 }));
+  return targetKind;
 };
