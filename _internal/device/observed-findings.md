@@ -31,9 +31,11 @@ These notes summarize user-supplied headset logs and reports. They are observati
 ## `steamframe-hwdec (3).log` build identity
 
 - User confirmed this test used build 0.01.8. However, the log reports `cinema-overlay=enabled` and a 3408×1704 cinema swapchain; build 106 source should report opaque environment blend and a cinema surface capped at 2048.
+- Keep this as a package identity mismatch until the app/native-library fingerprints identify the installed bits; do not diagnose permanent passthrough from this log alone.
 - Build 106 Actions logs confirm the ARM64 renderer compile and Flatpak packaging both ran successfully. The app version and loaded native-library contents therefore disagree; investigate which installed/package resource is actually loaded before treating this as a renderer regression.
 - Startup now logs app version, native-library source/path, SHA-256, and native compile timestamp/architecture to make the next package identity conclusive.
 - Build 107 (0.01.9) failed before packaging because a GitHub API file update truncated `player_bridge.cpp`. The full local file has been restored to the VR branch and its Git blob hash verified against the local checkout; rebuild from that corrected branch head.
+- Cinema now reuses its last released swapchain image when mpv reports no update and the controller pointer is stable, avoiding redundant full-resolution video renders each headset frame.
 
 ## Current user-reported issues to validate
 
