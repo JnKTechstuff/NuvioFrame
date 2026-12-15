@@ -280,7 +280,7 @@ bool VrVulkanControllerModels::Impl::submitUpload(std::string *error) {
         std::lock_guard<std::mutex> lock(vulkan->queueMutex());
         result = vkQueueSubmit(queue, 1, &submit, uploadFence);
     }
-    if (result == VK_SUCCESS) result = vkWaitForFences(device, 1, &uploadFence, VK_TRUE, UINT64_MAX);
+    if (result == VK_SUCCESS) result = vkWaitForFences(device, 1, &uploadFence, VK_TRUE, 2'000'000'000ull);
     return result == VK_SUCCESS || fail(error, vkError("upload runtime controller texture", result));
 }
 
@@ -1061,6 +1061,7 @@ bool VrVulkanControllerModels::create(
     XrInstance instance, XrSession session, XrSpace baseSpace,
     const OpenXrVulkanContext &vulkan,
     const std::vector<OpenXrVulkanSwapchain *> &viewSwapchains,
+    std::function<void(const std::string &)> logger,
     std::string *error) {
     destroy();
     if (instance == XR_NULL_HANDLE || session == XR_NULL_HANDLE ||
@@ -1100,11 +1101,21 @@ bool VrVulkanControllerModels::create(
         if (error) *error = "SteamVR runtime render-model extension functions are incomplete";
         return false;
     }
-    impl->logger = [this](const std::string &message) {
-        if (impl_) impl_->log(message);
-    };
-    if (!impl->createPipeline(error) || !impl->createTargets(viewSwapchains, error) ||
-        !impl->createTexture(std::array<uint8_t, 4>{255, 255, 255, 255}.data(), 1, 1,
+    impl->logger = std::move(logger);
+    impl->log("event=VULKAN_CONTROLLER_INIT stage=pipeline");
+    if (!impl->createPipeline(error)) {
+        impl_ = std::move(impl);
+        destroy();
+        return false;
+    }
+    impl->log("event=VULKAN_CONTROLLER_INIT stage=targets");
+    if (!impl->createTargets(viewSwapchains, error)) {
+        impl_ = std::move(impl);
+        destroy();
+        return false;
+    }
+    impl->log("event=VULKAN_CONTROLLER_INIT stage=texture");
+    if (!impl->createTexture(std::array<uint8_t, 4>{255, 255, 255, 255}.data(), 1, 1,
                              &impl->whiteTexture, error)) {
         impl_ = std::move(impl);
         destroy();
@@ -1114,7 +1125,9 @@ bool VrVulkanControllerModels::create(
     for (size_t i = 0; i < impl->userPaths.size(); ++i)
         xrStringToPath(instance, paths[i], &impl->userPaths[i]);
     impl_ = std::move(impl);
+    impl_->log("event=VULKAN_CONTROLLER_INIT stage=enumeration");
     impl_->enumerateModels();
+    impl_->log("event=VULKAN_CONTROLLER_INIT stage=complete");
     available_ = true;
     return true;
 }

@@ -608,7 +608,8 @@ bool OpenXrVulkanMpvRenderer::Impl::createVulkanResources(
             }
             std::string modelError;
             if (!controllerModels_.create(xrInstance_, session_->handle(), session_->space(),
-                    vulkan_, controllerTargets, &modelError)) {
+                    vulkan_, controllerTargets,
+                    [this](const std::string &message) { log(message); }, &modelError)) {
                 log("event=VULKAN_CONTROLLER_MODELS_UNAVAILABLE reason=" + modelError);
                 controllerModels_.destroy();
                 for (auto &eye : controllerSwapchains_) eye.swapchain.destroy();

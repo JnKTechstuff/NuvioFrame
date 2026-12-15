@@ -5,6 +5,7 @@
 #include "openxr_vulkan_swapchain.h"
 
 #include <string>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -23,6 +24,7 @@ public:
     bool create(XrInstance instance, XrSession session, XrSpace baseSpace,
                 const OpenXrVulkanContext &vulkan,
                 const std::vector<OpenXrVulkanSwapchain *> &viewSwapchains,
+                std::function<void(const std::string &)> logger,
                 std::string *error);
     void update(XrTime displayTime, bool modelListChanged);
     bool record(VkCommandBuffer commandBuffer, uint32_t eye, uint32_t imageIndex,
