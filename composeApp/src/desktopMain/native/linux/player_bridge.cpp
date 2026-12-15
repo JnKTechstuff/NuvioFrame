@@ -69,6 +69,9 @@ JavaVM *gVm = nullptr;
 constexpr double kMaxVolumePercent = 200.0;
 constexpr uint64_t kOverlayReplyTag = 0x6f766c79;  // 'ovly': overlay-add reply_userdata (high 32 bits)
 constexpr int kDirtyReportedSnapSkipTicks = 90;
+#if defined(__aarch64__)
+constexpr char kOpenXrVulkanEnable2ExtensionName[] = "XR_KHR_vulkan_enable2";
+#endif
 
 void appendHardwareDiagnosticLine(const char *level, const std::string &prefix, const std::string &text);
 
@@ -2934,7 +2937,7 @@ static XrResult probeVrRuntime() {
         return result;
     }
     const bool hasVulkan = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
-        return std::strcmp(extension.extensionName, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME) == 0;
+        return std::strcmp(extension.extensionName, kOpenXrVulkanEnable2ExtensionName) == 0;
     });
     if (!hasVulkan) {
         logVrRuntimeEnvironment("missing-vulkan-enable2-extension");
@@ -2945,7 +2948,7 @@ static XrResult probeVrRuntime() {
     std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
     // SteamVR on Steam Frame currently accepts OpenXR 1.0 applications.
     instanceInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
-    const char *enabled[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    const char *enabled[] = {kOpenXrVulkanEnable2ExtensionName};
     instanceInfo.enabledExtensionCount = 1;
     instanceInfo.enabledExtensionNames = enabled;
     XrInstance instance = XR_NULL_HANDLE;
