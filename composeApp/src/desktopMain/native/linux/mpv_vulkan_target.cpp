@@ -36,14 +36,14 @@ std::unique_ptr<MpvVulkanTarget> MpvVulkanTarget::create(
 bool MpvVulkanTarget::initialize(OpenXrVulkanContext &vulkan, std::string *error) {
     mpv_vulkan_init_params vulkanParams{};
     vulkan.populateMpvParams(&vulkanParams);
-    const char *renderer = MPV_RENDER_RENDERER_GPU_NEXT;
+    const char *renderer = MPV_RENDER_RENDERER_GPU;
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_VULKAN)},
         {MPV_RENDER_PARAM_VULKAN_INIT_PARAMS, &vulkanParams},
         {MPV_RENDER_PARAM_RENDERER, const_cast<char *>(renderer)},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
-    if (log_) log_("event=MPV_VULKAN_CONTEXT_CREATE_BEGIN renderer=gpu-next " +
+    if (log_) log_("event=MPV_VULKAN_CONTEXT_CREATE_BEGIN renderer=gpu " +
                    vulkan.diagnosticSummary());
     const int result = mpv_render_context_create(&renderContext_, mpv_, params);
     if (log_) log_("event=MPV_VULKAN_CONTEXT_CREATE_RETURN result=" + std::to_string(result));
@@ -52,7 +52,7 @@ bool MpvVulkanTarget::initialize(OpenXrVulkanContext &vulkan, std::string *error
     }
     mpv_render_context_set_update_callback(renderContext_, onUpdate, this);
     if (log_) {
-        log_("event=MPV_VULKAN_CONTEXT_READY renderer=gpu-next " +
+        log_("event=MPV_VULKAN_CONTEXT_READY renderer=gpu " +
              vulkan.diagnosticSummary());
     }
     return true;
