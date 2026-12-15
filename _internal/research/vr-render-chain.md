@@ -1,5 +1,20 @@
 # Steam Frame VR render chain
 
+## Build 120 verification
+
+The published 0.01.21 Flatpak was extracted and its embedded JNI bridge was
+checked for the `renderer=gpu` creation marker. The attached crash log with
+`renderer=gpu-next` has a native build timestamp within build 119's run.
+Headset behavior on build 120 is still unverified. Both renderer choices share
+the pinned mpv Vulkan import backend, so changing the renderer alone cannot
+resolve a crash in that shared code.
+
+FramePlayerX source at `14e7b7534c169eedd7229ebcb31fac612b149120` confirms
+direct DMA-BUF imports in `crates/fp-render/src/shared.rs` and OpenXR image
+ownership in `crates/fp-xr/src/session.rs`. The existing NuvioFrame direct
+decoder experiment remains unintegrated. Integrating it would require audio
+clock, seek, authentication and subtitle synchronization with the main player.
+
 ## Decision
 
 Use one mpv playback session in VR and replace the GL-only render API with a
@@ -136,7 +151,8 @@ the controls remain aligned with the video.
 The ARM64 bridge selects `OpenXrVulkanMpvRenderer` for VR while flat playback
 keeps the baseline mpv renderer. `OpenXrVulkanContext` obtains the runtime's
 Vulkan device and queues through enable2, shares queue locking with mpv, and
-reports its device and capabilities. `MpvVulkanTarget` renders gpu-next into a
+reports its device and capabilities. `MpvVulkanTarget` currently selects `gpu`
+over Vulkan for the build 120 test and renders into a
 reusable caller-owned Vulkan source image with a completion semaphore.
 `OpenXrVulkanSession` and `OpenXrVulkanSwapchain` manage session timing and
 runtime-owned images; the projection pass draws immersive video and the cinema
