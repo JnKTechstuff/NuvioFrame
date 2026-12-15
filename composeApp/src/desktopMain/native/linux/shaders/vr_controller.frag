@@ -11,4 +11,5 @@ layout(push_constant) uniform ControllerPush {
 
 void main() {
     outColor = texture(modelTexture, texcoord) * pc.baseColor;
+    if (outColor.a < 0.01) discard;
 }

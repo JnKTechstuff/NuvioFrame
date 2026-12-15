@@ -134,8 +134,14 @@ struct VrVulkanControllerModels::Impl {
         bool poseValid = false;
     };
     struct Target {
+        struct Depth {
+            VkImage image = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            VkImageView view = VK_NULL_HANDLE;
+        };
         OpenXrVulkanSwapchain *swapchain = nullptr;
         std::vector<VkImageView> views;
+        std::vector<Depth> depths;
         std::vector<VkFramebuffer> framebuffers;
     };
 
@@ -169,6 +175,7 @@ struct VrVulkanControllerModels::Impl {
     VkCommandBuffer uploadCommand = VK_NULL_HANDLE;
     VkFence uploadFence = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     std::vector<Target> targets;
     std::vector<Model> models;
     Texture whiteTexture;
@@ -464,6 +471,16 @@ bool VrVulkanControllerModels::Impl::createPipeline(std::string *error) {
     result = vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool);
     if (result != VK_SUCCESS) return fail(error, vkError("create controller descriptor pool", result));
 
+    for (VkFormat candidate : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM}) {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, candidate, &properties);
+        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+            depthFormat = candidate;
+            break;
+        }
+    }
+    if (depthFormat == VK_FORMAT_UNDEFINED)
+        return fail(error, "no controller depth attachment format");
     VkAttachmentDescription attachment{};
     attachment.format = format;
     attachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -473,18 +490,31 @@ bool VrVulkanControllerModels::Impl::createPipeline(std::string *error) {
     attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkAttachmentDescription depth{};
+    depth.format = depthFormat;
+    depth.samples = VK_SAMPLE_COUNT_1_BIT;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depth.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depth.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    const VkAttachmentDescription attachments[] = {attachment, depth};
     VkAttachmentReference color{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference depthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &color;
+    subpass.pDepthStencilAttachment = &depthRef;
     const VkSubpassDependency dependency{
-        VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0};
+        VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+        0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, 0};
     VkRenderPassCreateInfo renderInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    renderInfo.attachmentCount = 1;
-    renderInfo.pAttachments = &attachment;
+    renderInfo.attachmentCount = 2;
+    renderInfo.pAttachments = attachments;
     renderInfo.subpassCount = 1;
     renderInfo.pSubpasses = &subpass;
     renderInfo.dependencyCount = 1;
@@ -544,6 +574,10 @@ bool VrVulkanControllerModels::Impl::createPipeline(std::string *error) {
     raster.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depthState{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depthState.depthTestEnable = VK_TRUE;
+    depthState.depthWriteEnable = VK_TRUE;
+    depthState.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     VkPipelineColorBlendAttachmentState blendAttachment{};
     blendAttachment.blendEnable = VK_TRUE;
     blendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
@@ -569,6 +603,7 @@ bool VrVulkanControllerModels::Impl::createPipeline(std::string *error) {
     pipelineInfo.pViewportState = &viewport;
     pipelineInfo.pRasterizationState = &raster;
     pipelineInfo.pMultisampleState = &multisample;
+    pipelineInfo.pDepthStencilState = &depthState;
     pipelineInfo.pColorBlendState = &blend;
     pipelineInfo.pDynamicState = &dynamic;
     pipelineInfo.layout = pipelineLayout;
@@ -606,6 +641,7 @@ bool VrVulkanControllerModels::Impl::createTargets(
         Target &target = targets.back();
         target.swapchain = swapchain;
         target.views.reserve(swapchain->imageCount());
+        target.depths.reserve(swapchain->imageCount());
         target.framebuffers.reserve(swapchain->imageCount());
         for (uint32_t index = 0; index < swapchain->imageCount(); ++index) {
             VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -617,10 +653,43 @@ bool VrVulkanControllerModels::Impl::createTargets(
             VkResult result = vkCreateImageView(device, &viewInfo, nullptr, &view);
             if (result != VK_SUCCESS) return fail(error, vkError("create controller layer image view", result));
             target.views.push_back(view);
+            target.depths.emplace_back();
+            auto &depth = target.depths.back();
+            VkImageCreateInfo depthInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            depthInfo.imageType = VK_IMAGE_TYPE_2D;
+            depthInfo.format = depthFormat;
+            depthInfo.extent = {swapchain->width(), swapchain->height(), 1};
+            depthInfo.mipLevels = 1;
+            depthInfo.arrayLayers = 1;
+            depthInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+            depthInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+            depthInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+            depthInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            result = vkCreateImage(device, &depthInfo, nullptr, &depth.image);
+            if (result != VK_SUCCESS) return fail(error, vkError("create controller depth image", result));
+            VkMemoryRequirements requirements{};
+            vkGetImageMemoryRequirements(device, depth.image, &requirements);
+            uint32_t type = memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (type == UINT32_MAX) type = memoryType(requirements.memoryTypeBits, 0);
+            if (type == UINT32_MAX) return fail(error, "no controller depth memory type");
+            VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocation.allocationSize = requirements.size;
+            allocation.memoryTypeIndex = type;
+            result = vkAllocateMemory(device, &allocation, nullptr, &depth.memory);
+            if (result == VK_SUCCESS) result = vkBindImageMemory(device, depth.image, depth.memory, 0);
+            if (result != VK_SUCCESS) return fail(error, vkError("allocate controller depth memory", result));
+            VkImageViewCreateInfo depthView{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            depthView.image = depth.image;
+            depthView.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            depthView.format = depthFormat;
+            depthView.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+            result = vkCreateImageView(device, &depthView, nullptr, &depth.view);
+            if (result != VK_SUCCESS) return fail(error, vkError("create controller depth view", result));
+            const VkImageView attachments[] = {view, depth.view};
             VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
             framebufferInfo.renderPass = renderPass;
-            framebufferInfo.attachmentCount = 1;
-            framebufferInfo.pAttachments = &target.views.back();
+            framebufferInfo.attachmentCount = 2;
+            framebufferInfo.pAttachments = attachments;
             framebufferInfo.width = swapchain->width();
             framebufferInfo.height = swapchain->height();
             framebufferInfo.layers = 1;
@@ -942,14 +1011,15 @@ bool VrVulkanControllerModels::Impl::record(
     if (eye >= targets.size() || imageIndex >= targets[eye].framebuffers.size())
         return fail(error, "controller layer references invalid eye/swapchain image");
     const auto &target = targets[eye];
-    VkClearValue clear{};
-    clear.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+    VkClearValue clears[2]{};
+    clears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+    clears[1].depthStencil = {1.0f, 0};
     VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     begin.renderPass = renderPass;
     begin.framebuffer = target.framebuffers[imageIndex];
     begin.renderArea.extent = {target.swapchain->width(), target.swapchain->height()};
-    begin.clearValueCount = 1;
-    begin.pClearValues = &clear;
+    begin.clearValueCount = 2;
+    begin.pClearValues = clears;
     vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE);
     VkViewport viewport{0, 0, static_cast<float>(target.swapchain->width()),
                         static_cast<float>(target.swapchain->height()), 0, 1};
@@ -1085,6 +1155,11 @@ void VrVulkanControllerModels::destroy() {
     for (auto &target : impl.targets) {
         for (VkFramebuffer framebuffer : target.framebuffers)
             vkDestroyFramebuffer(impl.device, framebuffer, nullptr);
+        for (const auto &depth : target.depths) {
+            if (depth.view) vkDestroyImageView(impl.device, depth.view, nullptr);
+            if (depth.image) vkDestroyImage(impl.device, depth.image, nullptr);
+            if (depth.memory) vkFreeMemory(impl.device, depth.memory, nullptr);
+        }
         for (VkImageView view : target.views) vkDestroyImageView(impl.device, view, nullptr);
     }
     if (impl.pipeline) vkDestroyPipeline(impl.device, impl.pipeline, nullptr);
