@@ -536,13 +536,21 @@ bool OpenXrVulkanMpvRenderer::Impl::createVulkanResources(
     xrResult = xrEnumerateSwapchainFormats(session_->handle(), formatCount, &formatCount, formats.data());
     if (XR_FAILED(xrResult)) return fail(error, "read Vulkan swapchain formats: " + xrErrorName(xrInstance_, xrResult));
     int64_t format = 0;
-    for (const VkFormat preferred : {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM}) {
+    for (const VkFormat preferred : {VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB,
+                                     VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM,
+                                     VK_FORMAT_R16G16B16A16_SFLOAT}) {
         if (std::find(formats.begin(), formats.end(), static_cast<int64_t>(preferred)) != formats.end()) {
             format = preferred;
             break;
         }
     }
-    if (!format) return fail(error, "OpenXR Vulkan runtime has no supported RGBA8 swapchain format");
+    if (!format) {
+        std::string offered;
+        for (const int64_t value : formats)
+            offered += (offered.empty() ? "" : ",") + std::to_string(value);
+        return fail(error, "OpenXR Vulkan runtime has no supported color swapchain format offered=" + offered);
+    }
+    log("event=VULKAN_SWAPCHAIN_FORMAT selected=" + std::to_string(format));
 
     std::vector<OpenXrVulkanSwapchain *> targets;
     if (config.mode == VrDisplayMode::Immersive) {
