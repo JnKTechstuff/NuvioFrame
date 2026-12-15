@@ -126,6 +126,49 @@ bool OpenXrVulkanContext::create(XrInstance xrInstance, XrSystemId systemId, std
 
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(physicalDevice_, &properties);
+    if (apiVersion_ < VK_API_VERSION_1_2 || properties.apiVersion < VK_API_VERSION_1_2) {
+        if (error) *error = "libplacebo requires Vulkan 1.2 for the shared device";
+        destroy();
+        return false;
+    }
+    VkPhysicalDeviceVulkan12Features supported12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceVulkan11Features supported11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    supported11.pNext = &supported12;
+    VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    supported.pNext = &supported11;
+    vkGetPhysicalDeviceFeatures2(physicalDevice_, &supported);
+    if (!supported12.hostQueryReset || !supported12.timelineSemaphore) {
+        if (error) *error = std::string("libplacebo requires Vulkan features hostQueryReset=") +
+            (supported12.hostQueryReset ? "yes" : "no") + " timelineSemaphore=" +
+            (supported12.timelineSemaphore ? "yes" : "no");
+        destroy();
+        return false;
+    }
+    enabledFeatures_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    enabledFeatures11_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    enabledFeatures12_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    enabledFeatures_.pNext = &enabledFeatures11_;
+    enabledFeatures11_.pNext = &enabledFeatures12_;
+    // Enable the features recommended by libplacebo when the driver supports them.
+    enabledFeatures_.features.shaderImageGatherExtended = supported.features.shaderImageGatherExtended;
+    enabledFeatures_.features.shaderStorageImageReadWithoutFormat = supported.features.shaderStorageImageReadWithoutFormat;
+    enabledFeatures_.features.shaderStorageImageWriteWithoutFormat = supported.features.shaderStorageImageWriteWithoutFormat;
+    enabledFeatures_.features.fragmentStoresAndAtomics = supported.features.fragmentStoresAndAtomics;
+    enabledFeatures_.features.vertexPipelineStoresAndAtomics = supported.features.vertexPipelineStoresAndAtomics;
+    enabledFeatures_.features.shaderInt64 = supported.features.shaderInt64;
+    enabledFeatures11_.samplerYcbcrConversion = supported11.samplerYcbcrConversion;
+    enabledFeatures11_.storagePushConstant16 = supported11.storagePushConstant16;
+    enabledFeatures12_.hostQueryReset = VK_TRUE;
+    enabledFeatures12_.timelineSemaphore = VK_TRUE;
+    enabledFeatures12_.bufferDeviceAddress = supported12.bufferDeviceAddress;
+    enabledFeatures12_.storagePushConstant8 = supported12.storagePushConstant8;
+    enabledFeatures12_.shaderInt8 = supported12.shaderInt8;
+    enabledFeatures12_.shaderFloat16 = supported12.shaderFloat16;
+    enabledFeatures12_.shaderSharedInt64Atomics = supported12.shaderSharedInt64Atomics;
+    enabledFeatures12_.storageBuffer8BitAccess = supported12.storageBuffer8BitAccess;
+    enabledFeatures12_.uniformAndStorageBuffer8BitAccess = supported12.uniformAndStorageBuffer8BitAccess;
+    enabledFeatures12_.vulkanMemoryModel = supported12.vulkanMemoryModel;
+    enabledFeatures12_.vulkanMemoryModelDeviceScope = supported12.vulkanMemoryModelDeviceScope;
     uint32_t extensionCount = 0;
     vkResult = vkEnumerateDeviceExtensionProperties(
         physicalDevice_, nullptr, &extensionCount, nullptr);
@@ -219,6 +262,7 @@ bool OpenXrVulkanContext::create(XrInstance xrInstance, XrSystemId systemId, std
         enabledDeviceExtensionPointers_.push_back(extension.c_str());
     }
     VkDeviceCreateInfo deviceCreateInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    deviceCreateInfo.pNext = &enabledFeatures_;
     deviceCreateInfo.queueCreateInfoCount = static_cast<uint32_t>(queueInfos.size());
     deviceCreateInfo.pQueueCreateInfos = queueInfos.data();
     deviceCreateInfo.enabledExtensionCount =
@@ -249,6 +293,7 @@ bool OpenXrVulkanContext::create(XrInstance xrInstance, XrSystemId systemId, std
             << " api=" << VK_VERSION_MAJOR(apiVersion_) << '.' << VK_VERSION_MINOR(apiVersion_)
             << " queues(gfx/compute/transfer)=" << queueFamilyIndex_ << '/'
             << computeQueueFamilyIndex_ << '/' << transferQueueFamilyIndex_
+            << " hostQueryReset=enabled timelineSemaphore=enabled"
             << " dma-buf-import=" << (canImportDmaBuf ? "available" : "unavailable");
     if (canImportDmaBuf) {
         summary << " foreign-queue=" << (foreignQueue ? "available" : "unavailable");
@@ -268,6 +313,7 @@ void OpenXrVulkanContext::populateMpvParams(mpv_vulkan_init_params *params) {
     // Keep mpv's capability view consistent with the shared VkDevice.
     params->extensions = enabledDeviceExtensionPointers_.data();
     params->num_extensions = static_cast<int>(enabledDeviceExtensionPointers_.size());
+    params->features = &enabledFeatures_;
     params->queue_graphics = {queueFamilyIndex_, 1};
     params->queue_compute = {computeQueueFamilyIndex_, 1};
     params->queue_transfer = {transferQueueFamilyIndex_, 1};

@@ -54,6 +54,10 @@ private:
     uint32_t computeQueueFamilyIndex_ = UINT32_MAX;
     uint32_t transferQueueFamilyIndex_ = UINT32_MAX;
     uint32_t apiVersion_ = VK_API_VERSION_1_0;
+    // The same enabled feature chain is supplied to Vulkan and libplacebo.
+    VkPhysicalDeviceFeatures2 enabledFeatures_{};
+    VkPhysicalDeviceVulkan11Features enabledFeatures11_{};
+    VkPhysicalDeviceVulkan12Features enabledFeatures12_{};
     std::string deviceName_;
     std::string diagnosticSummary_;
     std::vector<std::string> enabledDeviceExtensions_;
