@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -173,6 +174,7 @@ struct VrVulkanControllerModels::Impl {
     Texture whiteTexture;
     bool supported = false;
     bool dirty = true;
+    std::chrono::steady_clock::time_point nextEnumeration{};
     std::function<void(const std::string &)> logger;
 
     void log(const std::string &message) const { if (logger) logger(message); }
@@ -876,9 +878,11 @@ void VrVulkanControllerModels::Impl::updateModel(Model &model, XrTime time) {
 
 void VrVulkanControllerModels::Impl::update(XrTime time, bool changed) {
     if (changed) dirty = true;
-    if (dirty) {
+    const auto now = std::chrono::steady_clock::now();
+    if (dirty || (models.empty() && now >= nextEnumeration)) {
         enumerateModels();
         dirty = false;
+        nextEnumeration = now + std::chrono::seconds(5);
     }
     for (auto &model : models) updateModel(model, time);
 }
