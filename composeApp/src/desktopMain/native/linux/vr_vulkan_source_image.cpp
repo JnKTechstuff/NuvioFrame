@@ -45,7 +45,10 @@ bool VrVulkanSourceImage::create(VkPhysicalDevice physicalDevice, VkDevice devic
         destroy();
         return fail(error, "Vulkan device cannot render and sample RGBA8 optimal images");
     }
-    usage_ = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    // mpv/libplacebo clears this target before drawing. Its Vulkan wrapper
+    // requires blit_dst, which is inferred from TRANSFER_DST on the image.
+    usage_ = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+             VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (supported & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) usage_ |= VK_IMAGE_USAGE_STORAGE_BIT;
 
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};

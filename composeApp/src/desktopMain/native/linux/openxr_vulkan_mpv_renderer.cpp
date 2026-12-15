@@ -527,6 +527,10 @@ bool OpenXrVulkanMpvRenderer::Impl::createVulkanResources(
     const auto dimensions = sourceSize(config);
     if (!sourceImage_.create(vulkan_.physicalDevice(), vulkan_.device(),
                              dimensions.first, dimensions.second, error)) return false;
+    log("event=VULKAN_SOURCE_IMAGE_READY width=" + std::to_string(dimensions.first) +
+        " height=" + std::to_string(dimensions.second) +
+        " format=" + std::to_string(sourceImage_.format()) +
+        " usage=" + std::to_string(sourceImage_.usage()));
     uint32_t formatCount = 0;
     XrResult xrResult = xrEnumerateSwapchainFormats(
         session_->handle(), 0, &formatCount, nullptr);
