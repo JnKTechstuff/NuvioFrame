@@ -1049,12 +1049,12 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
         if (!pressed[hand]) continue;
         if (cursorHit[hand] && pointer_) pointer_(cursorX[hand], cursorY[hand], true);
         else if (hand == 1) {
-            int paused = 0;
-            if (mpv_get_property(mpv_, "pause", MPV_FORMAT_FLAG, &paused) >= 0) {
-                paused = !paused;
-                mpv_set_property(mpv_, "pause", MPV_FORMAT_FLAG, &paused);
-                if (input_) input_("setPlaybackState", paused ? 0.0 : 1.0);
-            }
+            // The XR render thread must never wait for the mpv core, which
+            // can itself be waiting for this thread to render a frame.
+            const char *command[] = {"cycle", "pause", nullptr};
+            const int result = mpv_command_async(mpv_, 0, command);
+            if (result < 0) log("event=VULKAN_CONTROLLER_PAUSE_FAILED result=" +
+                                std::to_string(result));
         } else if (input_) input_("seekBack", 0.0);
     }
     return true;
