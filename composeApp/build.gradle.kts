@@ -771,7 +771,6 @@ val generateLinuxVrProjectionShaders = tasks.register<Exec>("generateLinuxVrProj
     )
 }
 val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
-    notCompatibleWithConfigurationCache("Builds a host-local player bridge against system libmpv.")
     enabled = isLinuxHost
     inputs.file(linuxPlayerBridgeSourceFile)
     if (linuxVrBridgeEnabled) {
@@ -832,11 +831,11 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     val out = linuxPlayerBridgeOutputFile.absolutePath
     val outParent = linuxPlayerBridgeOutputFile.parentFile
     val jni = "$linuxPlayerBridgeJavaHome/include"
-    doFirst { outParent.mkdirs() }
     commandLine(
         "bash", "-c",
         """
         set -euo pipefail
+        mkdir -p '$outParent'
         native_compiler="c++"
         if command -v ccache >/dev/null 2>&1; then native_compiler="ccache c++"; fi
         pkg_cflags="${'$'}(pkg-config --cflags mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr vulkan" else ""})"
