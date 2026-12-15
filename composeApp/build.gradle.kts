@@ -703,13 +703,38 @@ val buildMacosPlayerBridge = tasks.register<Exec>("buildMacosPlayerBridge") {
 // build host (all provided by the Nix dev shell).
 val isLinuxHost = System.getProperty("os.name").contains("linux", ignoreCase = true)
 val linuxPlayerBridgeSource = layout.projectDirectory.file("src/desktopMain/native/linux/player_bridge.cpp")
-val linuxOpenXrRendererSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_mpv_renderer.cpp")
-val linuxOpenXrRendererHeader = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_mpv_renderer.h")
-val linuxVulkanImporterSource = layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_import.cpp")
+val linuxOpenXrVulkanContextSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_vulkan_context.cpp")
+val linuxOpenXrVulkanContextHeader = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_vulkan_context.h")
+val linuxOpenXrVulkanSwapchainSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_vulkan_swapchain.cpp")
+val linuxOpenXrVulkanSwapchainHeader = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_vulkan_swapchain.h")
+val linuxOpenXrVulkanSessionSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_vulkan_session.cpp")
+val linuxOpenXrVulkanSessionHeader = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_vulkan_session.h")
+val linuxOpenXrVulkanRendererSource = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_vulkan_mpv_renderer.cpp")
+val linuxOpenXrVulkanRendererHeader = layout.projectDirectory.file("src/desktopMain/native/linux/openxr_vulkan_mpv_renderer.h")
+val linuxVrVulkanControllerModelsSource = layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_controller_models.cpp")
+val linuxVrVulkanControllerModelsHeader = layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_controller_models.h")
+val linuxMpvVulkanTargetSource = layout.projectDirectory.file("src/desktopMain/native/linux/mpv_vulkan_target.cpp")
+val linuxMpvVulkanTargetHeader = layout.projectDirectory.file("src/desktopMain/native/linux/mpv_vulkan_target.h")
+val linuxVrVulkanProjectionSource = layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_projection.cpp")
+val linuxVrVulkanProjectionHeader = layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_projection.h")
+val linuxVrVulkanSourceImageSource = layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_source_image.cpp")
+val linuxVrVulkanSourceImageHeader = layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_source_image.h")
+val linuxVrProjectionVertexShader = layout.projectDirectory.file("src/desktopMain/native/linux/shaders/vr_projection.vert")
+val linuxVrProjectionFragmentShader = layout.projectDirectory.file("src/desktopMain/native/linux/shaders/vr_projection.frag")
+val linuxVrControllerVertexShader = layout.projectDirectory.file("src/desktopMain/native/linux/shaders/vr_controller.vert")
+val linuxVrControllerFragmentShader = layout.projectDirectory.file("src/desktopMain/native/linux/shaders/vr_controller.frag")
+val linuxMpvHeadersDir = layout.projectDirectory.dir("src/desktopMain/native/linux/vendor").asFile
 val linuxPlayerBridgeOutput = layout.buildDirectory.file("native/linux/libplayer_bridge.so")
 val linuxPlayerBridgeObject = layout.buildDirectory.file("native/linux/player_bridge.o")
-val linuxOpenXrRendererObject = layout.buildDirectory.file("native/linux/openxr_mpv_renderer.o")
-val linuxVulkanImporterObject = layout.buildDirectory.file("native/linux/vr_vulkan_import.o")
+val linuxOpenXrVulkanContextObject = layout.buildDirectory.file("native/linux/openxr_vulkan_context.o")
+val linuxOpenXrVulkanSwapchainObject = layout.buildDirectory.file("native/linux/openxr_vulkan_swapchain.o")
+val linuxOpenXrVulkanSessionObject = layout.buildDirectory.file("native/linux/openxr_vulkan_session.o")
+val linuxOpenXrVulkanRendererObject = layout.buildDirectory.file("native/linux/openxr_vulkan_mpv_renderer.o")
+val linuxVrVulkanControllerModelsObject = layout.buildDirectory.file("native/linux/vr_vulkan_controller_models.o")
+val linuxMpvVulkanTargetObject = layout.buildDirectory.file("native/linux/mpv_vulkan_target.o")
+val linuxVrVulkanProjectionObject = layout.buildDirectory.file("native/linux/vr_vulkan_projection.o")
+val linuxVrVulkanSourceImageObject = layout.buildDirectory.file("native/linux/vr_vulkan_source_image.o")
+val linuxVrProjectionSpvHeader = layout.buildDirectory.file("generated/native/linux/vr_projection_spv.h")
 val linuxPlayerBridgeJavaHome = providers.systemProperty("java.home").get()
 val linuxPlayerBridgeSourceFile = linuxPlayerBridgeSource.asFile
 val linuxPlayerBridgeOutputFile = linuxPlayerBridgeOutput.get().asFile
@@ -720,32 +745,84 @@ val linuxPlayerBridgeCpuFlags = if (isLinuxHost && normalizedLinuxArch(System.ge
     ""
 }
 val linuxVrBridgeEnabled = isLinuxHost && normalizedLinuxArch(System.getProperty("os.arch")) == "aarch64"
+val linuxMpvHeadersFlag = if (linuxVrBridgeEnabled) "-I'${linuxMpvHeadersDir.absolutePath}'" else ""
+val linuxVrProjectionGeneratedDir = linuxVrProjectionSpvHeader.get().asFile.parentFile
+val linuxVrProjectionShaderIncludeFlag = if (linuxVrBridgeEnabled) "-I'${linuxVrProjectionGeneratedDir.absolutePath}'" else ""
+val generateLinuxVrProjectionShaders = tasks.register<Exec>("generateLinuxVrProjectionShaders") {
+    enabled = linuxVrBridgeEnabled
+    val script = layout.projectDirectory.file("scripts/linux/generate-vulkan-projection-shaders.sh")
+    inputs.file(script)
+    inputs.file(linuxVrProjectionVertexShader)
+    inputs.file(linuxVrProjectionFragmentShader)
+    inputs.file(linuxVrControllerVertexShader)
+    inputs.file(linuxVrControllerFragmentShader)
+    inputs.file(linuxVrVulkanControllerModelsSource)
+    inputs.file(linuxVrVulkanControllerModelsHeader)
+    outputs.file(linuxVrProjectionSpvHeader)
+    val scriptPath = script.asFile.absolutePath
+    val generatedHeaderPath = linuxVrProjectionSpvHeader.get().asFile.absolutePath
+    doFirst { linuxVrProjectionGeneratedDir.mkdirs() }
+    commandLine("bash", scriptPath, generatedHeaderPath)
+}
 val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     notCompatibleWithConfigurationCache("Builds a host-local player bridge against system libmpv.")
     enabled = isLinuxHost
     inputs.file(linuxPlayerBridgeSourceFile)
     if (linuxVrBridgeEnabled) {
-        inputs.file(linuxOpenXrRendererSource)
-        inputs.file(linuxOpenXrRendererHeader)
-        inputs.file(linuxVulkanImporterSource)
-        inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/vr_vulkan_import.h"))
-        inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/vr_dma_frame.h"))
+        inputs.file(linuxOpenXrVulkanContextSource)
+        inputs.file(linuxOpenXrVulkanContextHeader)
+        inputs.file(linuxOpenXrVulkanSwapchainSource)
+        inputs.file(linuxOpenXrVulkanSwapchainHeader)
+        inputs.file(linuxOpenXrVulkanSessionSource)
+        inputs.file(linuxOpenXrVulkanSessionHeader)
+        inputs.file(linuxOpenXrVulkanRendererSource)
+        inputs.file(linuxOpenXrVulkanRendererHeader)
+        inputs.file(linuxVrVulkanControllerModelsSource)
+        inputs.file(linuxVrVulkanControllerModelsHeader)
+        inputs.file(linuxMpvVulkanTargetSource)
+        inputs.file(linuxMpvVulkanTargetHeader)
+        inputs.file(linuxVrVulkanProjectionSource)
+        inputs.file(linuxVrVulkanProjectionHeader)
+        inputs.file(linuxVrVulkanSourceImageSource)
+        inputs.file(linuxVrVulkanSourceImageHeader)
+        inputs.file(linuxVrProjectionSpvHeader)
+        inputs.dir(linuxMpvHeadersDir)
+        inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/vr_renderer.h"))
         inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/openxr_render_model_compat.h"))
         inputs.file(layout.projectDirectory.file("src/desktopMain/native/linux/vendor/cgltf.h"))
     }
+    if (linuxVrBridgeEnabled) dependsOn(generateLinuxVrProjectionShaders)
     inputs.property("cpuFlags", linuxPlayerBridgeCpuFlags)
     outputs.file(linuxPlayerBridgeOutputFile)
     outputs.file(linuxPlayerBridgeObject)
     if (linuxVrBridgeEnabled) {
-        outputs.file(linuxOpenXrRendererObject)
-        outputs.file(linuxVulkanImporterObject)
+        outputs.file(linuxOpenXrVulkanContextObject)
+        outputs.file(linuxOpenXrVulkanSwapchainObject)
+        outputs.file(linuxOpenXrVulkanSessionObject)
+        outputs.file(linuxOpenXrVulkanRendererObject)
+        outputs.file(linuxVrVulkanControllerModelsObject)
+        outputs.file(linuxMpvVulkanTargetObject)
+        outputs.file(linuxVrVulkanProjectionObject)
+        outputs.file(linuxVrVulkanSourceImageObject)
     }
     val src = linuxPlayerBridgeSourceFile.absolutePath
-    val vrSrc = linuxOpenXrRendererSource.asFile.absolutePath
-    val vkImportSrc = linuxVulkanImporterSource.asFile.absolutePath
+    val vulkanContextSrc = linuxOpenXrVulkanContextSource.asFile.absolutePath
+    val vulkanSwapchainSrc = linuxOpenXrVulkanSwapchainSource.asFile.absolutePath
+    val vulkanSessionSrc = linuxOpenXrVulkanSessionSource.asFile.absolutePath
+    val vulkanRendererSrc = linuxOpenXrVulkanRendererSource.asFile.absolutePath
+    val controllerModelsSrc = linuxVrVulkanControllerModelsSource.asFile.absolutePath
+    val mpvVulkanTargetSrc = linuxMpvVulkanTargetSource.asFile.absolutePath
+    val vrVulkanProjectionSrc = linuxVrVulkanProjectionSource.asFile.absolutePath
+    val vrVulkanSourceImageSrc = linuxVrVulkanSourceImageSource.asFile.absolutePath
     val bridgeObj = linuxPlayerBridgeObject.get().asFile.absolutePath
-    val vrObj = linuxOpenXrRendererObject.get().asFile.absolutePath
-    val vkImportObj = linuxVulkanImporterObject.get().asFile.absolutePath
+    val vulkanContextObj = linuxOpenXrVulkanContextObject.get().asFile.absolutePath
+    val vulkanSwapchainObj = linuxOpenXrVulkanSwapchainObject.get().asFile.absolutePath
+    val vulkanSessionObj = linuxOpenXrVulkanSessionObject.get().asFile.absolutePath
+    val vulkanRendererObj = linuxOpenXrVulkanRendererObject.get().asFile.absolutePath
+    val controllerModelsObj = linuxVrVulkanControllerModelsObject.get().asFile.absolutePath
+    val mpvVulkanTargetObj = linuxMpvVulkanTargetObject.get().asFile.absolutePath
+    val vrVulkanProjectionObj = linuxVrVulkanProjectionObject.get().asFile.absolutePath
+    val vrVulkanSourceImageObj = linuxVrVulkanSourceImageObject.get().asFile.absolutePath
     val out = linuxPlayerBridgeOutputFile.absolutePath
     val outParent = linuxPlayerBridgeOutputFile.parentFile
     val jni = "$linuxPlayerBridgeJavaHome/include"
@@ -756,11 +833,18 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
         set -euo pipefail
         native_compiler="c++"
         if command -v ccache >/dev/null 2>&1; then native_compiler="ccache c++"; fi
-        pkg_cflags="${'$'}(pkg-config --cflags mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""})"
-        pkg_libs="${'$'}(pkg-config --libs mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr gl" else ""})"
-        ${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$src' -o '$bridgeObj'
-        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vrSrc' -o '$vrObj'\n${'$'}native_compiler -std=c++17 -fPIC -O2 ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vkImportSrc' -o '$vkImportObj'\n" else ""}
-        c++ -shared '$bridgeObj' ${if (linuxVrBridgeEnabled) "'$vrObj'" else ""} -o '$out' ${'$'}pkg_libs -lpthread
+        pkg_cflags="${'$'}(pkg-config --cflags mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr vulkan" else ""})"
+        pkg_libs="${'$'}(pkg-config --libs mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext${if (linuxVrBridgeEnabled) " openxr vulkan" else ""})"
+        ${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$src' -o '$bridgeObj'
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vulkanContextSrc' -o '$vulkanContextObj'\n" else ""}
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vulkanSwapchainSrc' -o '$vulkanSwapchainObj'\n" else ""}
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vulkanSessionSrc' -o '$vulkanSessionObj'\n" else ""}
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag $linuxVrProjectionShaderIncludeFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vulkanRendererSrc' -o '$vulkanRendererObj'\n" else ""}
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag $linuxVrProjectionShaderIncludeFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$controllerModelsSrc' -o '$controllerModelsObj'\n" else ""}
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$mpvVulkanTargetSrc' -o '$mpvVulkanTargetObj'\n" else ""}
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag $linuxVrProjectionShaderIncludeFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vrVulkanProjectionSrc' -o '$vrVulkanProjectionObj'\n" else ""}
+        ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vrVulkanSourceImageSrc' -o '$vrVulkanSourceImageObj'\n" else ""}
+        c++ -shared '$bridgeObj' ${if (linuxVrBridgeEnabled) "'$vulkanContextObj' '$vulkanSwapchainObj' '$vulkanSessionObj' '$vulkanRendererObj' '$controllerModelsObj' '$mpvVulkanTargetObj' '$vrVulkanProjectionObj' '$vrVulkanSourceImageObj'" else ""} -o '$out' ${'$'}pkg_libs -lpthread
         """.trimIndent(),
     )
 }

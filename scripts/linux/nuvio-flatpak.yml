@@ -105,14 +105,9 @@ modules:
           - -Dvdpau=enabled
           - -Dvdpau-gl-x11=enabled
         sources:
-          - type: archive
-            url: https://github.com/mpv-player/mpv/archive/refs/tags/v0.41.0.tar.gz
-            sha256: ee21092a5ee427353392360929dc64645c54479aefdb5babc5cfbb5fad626209
-            x-checker-data:
-              type: anitya
-              project-id: 5348
-              stable-only: true
-              url-template: https://github.com/mpv-player/mpv/archive/refs/tags/v$version.tar.gz
+          - type: git
+            url: https://github.com/posilash/mpv.git
+            commit: 3977a1e59d31fd7e4aa993cf3a152aa8d37fefbf
         modules:
           - name: libXpresent
             buildsystem: autotools
@@ -167,7 +162,7 @@ modules:
             sources:
               - type: git
                 url: https://github.com/haasn/libplacebo.git
-                tag: v7.360.1
+                tag: v7.387.0
                 x-checker-data:
                   type: git
                   tag-pattern: ^v([\d.]+)$

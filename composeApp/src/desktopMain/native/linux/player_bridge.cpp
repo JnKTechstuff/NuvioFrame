@@ -15,7 +15,7 @@
 #include <mpv/client.h>
 #include <dlfcn.h>
 #if defined(__aarch64__)
-#include "openxr_mpv_renderer.h"
+#include "openxr_vulkan_mpv_renderer.h"
 #include <openxr/openxr.h>
 #endif
 
@@ -75,7 +75,7 @@ void appendHardwareDiagnosticLine(const char *level, const std::string &prefix, 
 struct Player {
     mpv_handle *mpv = nullptr;
 #if defined(__aarch64__)
-    std::unique_ptr<nuvio::OpenXrMpvRenderer> vrRenderer;
+    std::unique_ptr<nuvio::VrRenderer> vrRenderer;
     std::mutex vrMutex;
     Window vrHostWindow = 0;
     bool steamVrLogsCollected = false;
@@ -2933,11 +2933,11 @@ static XrResult probeVrRuntime() {
         logVrRuntimeEnvironment("read-extensions");
         return result;
     }
-    const bool hasOpenGl = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
-        return std::strcmp(extension.extensionName, "XR_KHR_opengl_enable") == 0;
+    const bool hasVulkan = std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
+        return std::strcmp(extension.extensionName, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME) == 0;
     });
-    if (!hasOpenGl) {
-        logVrRuntimeEnvironment("missing-opengl-extension");
+    if (!hasVulkan) {
+        logVrRuntimeEnvironment("missing-vulkan-enable2-extension");
         return XR_ERROR_EXTENSION_NOT_PRESENT;
     }
 
@@ -2945,7 +2945,7 @@ static XrResult probeVrRuntime() {
     std::strncpy(instanceInfo.applicationInfo.applicationName, "NuvioFrame", XR_MAX_APPLICATION_NAME_SIZE - 1);
     // SteamVR on Steam Frame currently accepts OpenXR 1.0 applications.
     instanceInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
-    const char *enabled[] = {"XR_KHR_opengl_enable"};
+    const char *enabled[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
     instanceInfo.enabledExtensionCount = 1;
     instanceInfo.enabledExtensionNames = enabled;
     XrInstance instance = XR_NULL_HANDLE;
@@ -2987,7 +2987,7 @@ static bool waitForVideoOutput(mpv_handle *mpv, const char *expected) {
 // the libmpv output path as ready. A restart or audio clock alone can precede a
 // stalled V4L2 video queue.
 static bool refreshPlaybackAfterOutputChange(Player *player, const char *expectedVo,
-                                             nuvio::OpenXrMpvRenderer *frameRenderer = nullptr) {
+                                             nuvio::VrRenderer *frameRenderer = nullptr) {
     int wasPaused = 0;
     const bool pauseStateKnown = mpv_get_property(player->mpv, "pause", MPV_FORMAT_FLAG, &wasPaused) >= 0;
     if (pauseStateKnown && wasPaused) {
@@ -3138,16 +3138,16 @@ JNIEXPORT jlong JNICALL NP(create)(
 
     // Forward addon/debrid HTTP headers verbatim.
     std::string headerFields;
+    std::vector<std::string> nativeHeaders;
     if (headerLines != nullptr) {
         jsize count = env->GetArrayLength(headerLines);
-        std::vector<std::string> headers;
-        headers.reserve(count);
+        nativeHeaders.reserve(count);
         for (jsize i = 0; i < count; ++i) {
             auto line = static_cast<jstring>(env->GetObjectArrayElement(headerLines, i));
-            headers.push_back(jstringToUtf8(env, line));
+            nativeHeaders.push_back(jstringToUtf8(env, line));
             if (line) env->DeleteLocalRef(line);
         }
-        if (!headers.empty()) headerFields = joinHeaderFields(headers);
+        if (!nativeHeaders.empty()) headerFields = joinHeaderFields(nativeHeaders);
     }
     // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions). Never logged.
     const std::string lavf = lavfOptions ? jstringToUtf8(env, lavfOptions) : std::string();
@@ -3560,7 +3560,7 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
         " display-aspect=" + std::to_string(config.videoAspect));
     std::string error;
     auto createRenderer = [p](std::string *rendererError) {
-        return nuvio::OpenXrMpvRenderer::create(
+        return nuvio::OpenXrVulkanMpvRenderer::create(
             p->mpv, p->vrHostWindow,
             [](const std::string &message) {
                 appendHardwareDiagnosticLine("info", "nuvio-vr", message);

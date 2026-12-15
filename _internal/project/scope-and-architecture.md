@@ -12,8 +12,11 @@ Upstream projects:
 
 ## Branch and source map
 
-- Working branch: `features/vr-full-support`. The redundant remote branch `codex/steamframe-vr-openxr` was merged into this branch and deleted after confirming both pointed to the same commit (`da3dbbd5`).
-- Local and remote `features/vr-full-support` were synchronized at `da3dbbd5` after retrying Git fetch successfully. The redundant remote branch was deleted after both remote refs were verified at the same commit.
+- Working branch: `features/vr-full-support`.
+- The NuvioDesktop `Dev` beta line was merged at `0.1.44-beta` (`e0625970`) in merge commit `aafec3fe`; the parent is the NuvioFrame VR head `01a9a620`. Review upstream changes against the Steam Frame ARM64 target during future syncs and preserve fork-specific playback/rendering behavior.
+- Latest remote VR fixes through `854c4472` were merged locally in `dc9c5122`; OpenXR controller input, pacing, beta playback changes, and VR diagnostics now share one history. No build was started for these local sync commits.
+- `upstream` fetch remote: `https://github.com/NuvioMedia/NuvioDesktop.git`. It is fetch-only; push to `origin` (`JnKTechstuff/NuvioFrame`).
+- `codex/pre-beta-sync` and stash `pre NuvioDesktop 0.1.44-beta sync` preserve the pre-merge VR tree until combined work is reviewed and committed.
 - Flatpak workflow: `.github/workflows/nuvio-aarch64-flatpak.yml`.
 - Flatpak manifest: `scripts/linux/nuvio-flatpak.yml`.
 - Native playback, decoding setup, overlay composition, and diagnostics: `composeApp/src/desktopMain/native/linux/player_bridge.cpp`.

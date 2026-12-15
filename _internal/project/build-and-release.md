@@ -17,6 +17,6 @@
 
 ## Build execution preference
 
-The user asked to pause the task once a build starts because builds can take many minutes. Complete implementation review first, make the requested Steam Frame SVG icon the last code/artifact change before the next build, then trigger the build and stop active polling. Resume when the user supplies a result or requests follow-up.
+The user asked to pause the task once a build starts because builds can take many minutes. Complete implementation review, trigger the build, and stop active polling. Resume when the user supplies a result or requests follow-up.
 
 Do not start a build while VR implementation changes remain unresolved or unreviewed. Do not claim device functionality from CI alone.

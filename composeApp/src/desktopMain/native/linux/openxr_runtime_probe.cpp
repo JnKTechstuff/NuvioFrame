@@ -215,6 +215,7 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
         ";external-memory-fd=" + (hasDeviceExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) ? "yes" : "no") +
         ";drm-format-modifier=" + (hasDeviceExtension(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) ? "yes" : "no") +
         ";image-format-list=" + (hasDeviceExtension(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME) ? "yes" : "no") +
+        ";queue-family-foreign=" + (hasDeviceExtension(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) ? "yes" : "no") +
         ";sampler-ycbcr=" + (hasDeviceExtension(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME) ? "yes" : "no") +
         ";timeline-semaphore=" + (hasDeviceExtension(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) ? "yes" : "no");
 
@@ -298,6 +299,9 @@ std::string sessionProbe(XrInstance instance, XrSystemId systemId) {
     }
     if (hasDeviceExtension(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME)) {
         enabledDeviceExtensions.push_back(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME);
+    }
+    if (hasDeviceExtension(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME)) {
+        enabledDeviceExtensions.push_back(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
     }
     deviceCreateInfo.enabledExtensionCount = static_cast<uint32_t>(enabledDeviceExtensions.size());
     deviceCreateInfo.ppEnabledExtensionNames = enabledDeviceExtensions.data();

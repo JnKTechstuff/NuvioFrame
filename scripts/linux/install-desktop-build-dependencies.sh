@@ -15,6 +15,8 @@ base_packages=(
     libmpv-dev
     libopenxr-dev
     libvulkan-dev
+    glslang-tools
+    spirv-tools
     libwebkit2gtk-4.1-dev
     libx11-dev
     libxcomposite-dev

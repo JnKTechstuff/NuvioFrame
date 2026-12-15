@@ -195,13 +195,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish direct Flatpak prerelease asset
+      - name: Publish direct Flatpak release asset
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ format('vr-testing-{0}-build-{1}', inputs.version || '0.01.13', github.run_number) }}
           name: ${{ format('NuvioFrame - {0} - VR Testing', inputs.version || '0.01.13') }}
           target_commitish: ${{ github.sha }}
-          prerelease: true
+          prerelease: false
           body: |
             Native Steam Frame ARM64 VR testing build.
             
