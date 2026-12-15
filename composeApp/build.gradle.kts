@@ -750,7 +750,7 @@ val linuxVrProjectionGeneratedDir = linuxVrProjectionSpvHeader.get().asFile.pare
 val linuxVrProjectionShaderIncludeFlag = if (linuxVrBridgeEnabled) "-I'${linuxVrProjectionGeneratedDir.absolutePath}'" else ""
 val generateLinuxVrProjectionShaders = tasks.register<Exec>("generateLinuxVrProjectionShaders") {
     enabled = linuxVrBridgeEnabled
-    val script = layout.projectDirectory.file("scripts/linux/generate-vulkan-projection-shaders.sh")
+    val script = rootProject.layout.projectDirectory.file("scripts/linux/generate-vulkan-projection-shaders.sh")
     inputs.file(script)
     inputs.file(linuxVrProjectionVertexShader)
     inputs.file(linuxVrProjectionFragmentShader)
@@ -761,8 +761,14 @@ val generateLinuxVrProjectionShaders = tasks.register<Exec>("generateLinuxVrProj
     outputs.file(linuxVrProjectionSpvHeader)
     val scriptPath = script.asFile.absolutePath
     val generatedHeaderPath = linuxVrProjectionSpvHeader.get().asFile.absolutePath
-    doFirst { linuxVrProjectionGeneratedDir.mkdirs() }
-    commandLine("bash", scriptPath, generatedHeaderPath)
+    commandLine(
+        "bash", "-c",
+        "mkdir -p \"\$1\" && exec \"\$2\" \"\$3\"",
+        "generate-vr-projection-shaders",
+        linuxVrProjectionGeneratedDir.absolutePath,
+        scriptPath,
+        generatedHeaderPath,
+    )
 }
 val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
     notCompatibleWithConfigurationCache("Builds a host-local player bridge against system libmpv.")
