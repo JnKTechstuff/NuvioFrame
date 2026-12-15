@@ -1,0 +1,45 @@
+--- a/video/out/vulkan/libmpv_vk.c
++++ b/video/out/vulkan/libmpv_vk.c
+@@ -63,6 +63,7 @@
+     if (!p->pllog)
+         return MPV_ERROR_UNSUPPORTED;
+ 
++    MP_WARN(ctx, "NUVIO_GPU_STAGE vulkan-import begin\n");
+     p->vk = pl_vulkan_import(p->pllog, pl_vulkan_import_params(
+         .instance = init_params->instance,
+         .get_proc_addr = init_params->get_proc_addr,
+@@ -81,6 +82,7 @@
+         .unlock_queue = init_params->unlock_queue,
+         .queue_ctx = init_params->queue_ctx,
+     ));
++    MP_WARN(ctx, "NUVIO_GPU_STAGE vulkan-import returned=%d\n", !!p->vk);
+     if (!p->vk) {
+         MP_FATAL(ctx, "Failed importing the client's Vulkan device!\n");
+         return MPV_ERROR_UNSUPPORTED;
+@@ -92,6 +94,7 @@
+     p->ra_ctx->opts = (struct ra_ctx_opts) {
+         .allow_sw = true,
+     };
++    MP_WARN(ctx, "NUVIO_GPU_STAGE ra-create begin\n");
+     p->ra_ctx->ra = ra_create_pl(p->vk->gpu, ctx->log);
+     if (!p->ra_ctx->ra)
+         return MPV_ERROR_UNSUPPORTED;
+--- a/video/out/gpu/libmpv_gpu.c
++++ b/video/out/gpu/libmpv_gpu.c
+@@ -114,12 +114,16 @@
+     ctx->priv = talloc_zero(NULL, struct priv);
+     struct priv *p = ctx->priv;
+ 
++    MP_WARN(ctx, "NUVIO_GPU_STAGE gpu-context begin\n");
+     int err = libmpv_gpu_context_create(ctx->global, ctx->log, params, &p->context);
++    MP_WARN(ctx, "NUVIO_GPU_STAGE gpu-context result=%d\n", err);
+     if (err < 0)
+         return err;
+ 
++    MP_WARN(ctx, "NUVIO_GPU_STAGE gpu-renderer begin\n");
+     p->renderer = gl_video_init(p->context->ra_ctx->ra, ctx->log, ctx->global);
+ 
++    MP_WARN(ctx, "NUVIO_GPU_STAGE gpu-renderer ready\n");
+     ctx->hwdec_devs = hwdec_devices_create();
+     gl_video_init_hwdecs(p->renderer, p->context->ra_ctx, ctx->hwdec_devs, true);
+     ctx->driver_caps = VO_CAP_ROTATE90 | VO_CAP_VFLIP;

@@ -108,6 +108,8 @@ modules:
           - type: git
             url: https://github.com/posilash/mpv.git
             commit: 3977a1e59d31fd7e4aa993cf3a152aa8d37fefbf
+          - type: patch
+            path: patches/mpv-vulkan-stage-diagnostics.patch
         modules:
           - name: libXpresent
             buildsystem: autotools

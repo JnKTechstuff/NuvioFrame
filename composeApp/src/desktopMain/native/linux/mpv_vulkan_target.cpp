@@ -43,9 +43,23 @@ bool MpvVulkanTarget::initialize(OpenXrVulkanContext &vulkan, std::string *error
         {MPV_RENDER_PARAM_RENDERER, const_cast<char *>(renderer)},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
-    if (log_) log_("event=MPV_VULKAN_CONTEXT_CREATE_BEGIN renderer=gpu " +
+    // V4L2 copy decoding does not require GPU hwdec interop. The libmpv
+    // default eagerly loads every interop backend during context creation.
+    // Limit this setting to the new VR context; flat playback keeps its policy.
+    char *previousInterop = mpv_get_property_string(mpv_, "options/gpu-hwdec-interop");
+    const int interopResult = mpv_set_property_string(mpv_, "options/gpu-hwdec-interop", "no");
+    if (interopResult < 0) {
+        if (previousInterop) mpv_free(previousInterop);
+        return fail(error, "disable eager GPU hwdec interop: " + mpvError(interopResult));
+    }
+    if (log_) log_("event=MPV_VULKAN_CONTEXT_CREATE_BEGIN renderer=gpu hwdec-interop=no " +
                    vulkan.diagnosticSummary());
     const int result = mpv_render_context_create(&renderContext_, mpv_, params);
+    const int restoreResult = mpv_set_property_string(
+        mpv_, "options/gpu-hwdec-interop", previousInterop ? previousInterop : "auto");
+    if (previousInterop) mpv_free(previousInterop);
+    if (restoreResult < 0 && log_)
+        log_("event=MPV_HWDEC_INTEROP_RESTORE_FAILED result=" + std::to_string(restoreResult));
     if (log_) log_("event=MPV_VULKAN_CONTEXT_CREATE_RETURN result=" + std::to_string(result));
     if (result < 0 || !renderContext_) {
         return fail(error, "create mpv Vulkan render context: " + mpvError(result));
