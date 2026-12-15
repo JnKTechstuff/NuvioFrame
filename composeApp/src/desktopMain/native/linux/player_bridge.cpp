@@ -3704,19 +3704,19 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
             return JNI_FALSE;
         }
         appendHardwareDiagnosticLine("info", "nuvio-vr", "event=VIDEO_OUTPUT_READY vo=libmpv");
-        if (!refreshPlaybackAfterOutputChange(p, "libmpv", renderer.get())) {
-            appendHardwareDiagnosticLine("error", "nuvio-vr",
-                "event=ACTIVATE_FAILED stage=video-frame-refresh; restoring baseline gpu output");
-            renderer->stop();
-            restoreGpuOutput("ACTIVATE_FALLBACK");
-            return JNI_FALSE;
-        }
         if (!renderer->setConfig(config, &error)) {
             renderer->stop();
             const bool gpuRestored = restoreGpuOutput("ACTIVATE_FALLBACK");
             appendHardwareDiagnosticLine("error", "nuvio-vr",
                 "event=ACTIVATE_FAILED stage=openxr reason=" + error +
                 " gpu-restored=" + (gpuRestored ? "yes" : "no"));
+            return JNI_FALSE;
+        }
+        if (!refreshPlaybackAfterOutputChange(p, "libmpv", renderer.get())) {
+            appendHardwareDiagnosticLine("error", "nuvio-vr",
+                "event=ACTIVATE_FAILED stage=video-frame-refresh; restoring baseline gpu output");
+            renderer->stop();
+            restoreGpuOutput("ACTIVATE_FALLBACK");
             return JNI_FALSE;
         }
         p->vrRenderer = std::move(renderer);
