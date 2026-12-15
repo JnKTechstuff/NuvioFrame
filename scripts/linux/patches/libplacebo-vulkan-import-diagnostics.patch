@@ -13,17 +13,31 @@
  
      VkPhysicalDeviceIDPropertiesKHR id_props = {
          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES_KHR,
-@@ -1700,7 +1706,9 @@
+@@ -1700,7 +1706,22 @@
      }
  
      vk->features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-+    PL_WARN(vk, "NUVIO_VK_IMPORT normalize features begin");
-     vk_features_normalize(vk->alloc, params->features, 0, &vk->features);
-+    PL_WARN(vk, "NUVIO_VK_IMPORT normalize features complete");
+-    vk_features_normalize(vk->alloc, params->features, 0, &vk->features);
++    PL_WARN(vk, "NUVIO_VK_IMPORT copy enabled features begin");
++    if (params->features) {
++        vk->features.features = params->features->features;
++        for (const VkBaseInStructure *node = (const void *) params->features->pNext;
++             node; node = node->pNext) {
++            if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
++                VkPhysicalDeviceVulkan12Features *enabled =
++                    pl_zalloc(vk->alloc, sizeof(*enabled));
++                *enabled = *(const VkPhysicalDeviceVulkan12Features *) node;
++                enabled->pNext = NULL;
++                vk->features.pNext = enabled;
++                break;
++            }
++        }
++    }
++    PL_WARN(vk, "NUVIO_VK_IMPORT copy enabled features complete");
      if (!check_required_features(vk)) {
          PL_FATAL(vk, "Imported Vulkan device was not created with all required "
                   "features!");
-@@ -1729,6 +1737,7 @@
+@@ -1729,6 +1750,7 @@
          }
      }
  
@@ -31,7 +45,7 @@
      uint32_t qfnum = 0;
      vk->GetPhysicalDeviceQueueFamilyProperties(vk->physd, &qfnum, NULL);
      VkQueueFamilyProperties *qfs = pl_calloc_ptr(tmp, qfnum, qfs);
-@@ -1796,6 +1805,7 @@
+@@ -1796,6 +1818,7 @@
          goto error;
      }
  
