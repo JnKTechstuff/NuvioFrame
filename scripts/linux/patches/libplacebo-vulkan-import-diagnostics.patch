@@ -1,0 +1,41 @@
+--- a/src/vulkan/context.c
++++ b/src/vulkan/context.c
+@@ -1663,6 +1663,12 @@
+ 
+     for (int i = 0; i < PL_ARRAY_SIZE(vk_inst_funs); i++)
+         load_vk_fun(vk, &vk_inst_funs[i]);
++    if (!vk->GetDeviceProcAddr || !vk->GetPhysicalDeviceProperties2 ||
++        !vk->GetPhysicalDeviceQueueFamilyProperties) {
++        PL_ERR(vk, "NUVIO_VK_IMPORT missing required instance entry points");
++        goto error;
++    }
++    PL_WARN(vk, "NUVIO_VK_IMPORT instance functions ready");
+ 
+     VkPhysicalDeviceIDPropertiesKHR id_props = {
+         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES_KHR,
+@@ -1700,7 +1706,9 @@
+     }
+ 
+     vk->features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++    PL_WARN(vk, "NUVIO_VK_IMPORT normalize features begin");
+     vk_features_normalize(vk->alloc, params->features, 0, &vk->features);
++    PL_WARN(vk, "NUVIO_VK_IMPORT normalize features complete");
+     if (!check_required_features(vk)) {
+         PL_FATAL(vk, "Imported Vulkan device was not created with all required "
+                  "features!");
+@@ -1729,6 +1737,7 @@
+         }
+     }
+ 
++    PL_WARN(vk, "NUVIO_VK_IMPORT device functions ready");
+     uint32_t qfnum = 0;
+     vk->GetPhysicalDeviceQueueFamilyProperties(vk->physd, &qfnum, NULL);
+     VkQueueFamilyProperties *qfs = pl_calloc_ptr(tmp, qfnum, qfs);
+@@ -1796,6 +1805,7 @@
+         goto error;
+     }
+ 
++    PL_WARN(vk, "NUVIO_VK_IMPORT finalize begin");
+     if (!finalize_context(pl_vk, params->max_glsl_version, params->no_compute))
+         goto error;
+ 
