@@ -73,6 +73,14 @@ jobs:
           restore-keys: |
             flatpak-builder-aarch64-v1-
 
+      - name: Restore Flatpak module build cache
+        uses: actions/cache@v4
+        with:
+          path: .flatpak-builder/cache
+          key: flatpak-modules-aarch64-v1-${{ hashFiles('scripts/linux/nuvio-flatpak.yml', 'scripts/linux/patches/**') }}
+          restore-keys: |
+            flatpak-modules-aarch64-v1-
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
