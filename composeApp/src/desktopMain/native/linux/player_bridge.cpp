@@ -3177,6 +3177,17 @@ JNIEXPORT jlong JNICALL NP(create)(
         mpv_set_option_string(m, "volume-max", "200");
         mpv_set_option_string(m, "idle", "yes");
         mpv_set_option_string(m, "vo", videoOutput);
+        // Use the Flatpak runtime's CA bundle for HTTPS and nested FFmpeg streams.
+        // Keep certificate verification enabled for all network playback.
+        mpv_set_option_string(m, "tls-verify", "yes");
+        const char *caBundle = std::getenv("SSL_CERT_FILE");
+        if (caBundle && *caBundle && access(caBundle, R_OK) == 0) {
+            const int caResult = mpv_set_option_string(m, "tls-ca-file", caBundle);
+            appendHardwareDiagnosticLine(caResult < 0 ? "warn" : "info", "nuvio-network",
+                std::string("event=TLS_CA_BUNDLE status=") + (caResult < 0 ? "option-failed" : "configured"));
+        } else {
+            appendHardwareDiagnosticLine("warn", "nuvio-network", "event=TLS_CA_BUNDLE status=system-default");
+        }
         // Bring the VO/OSD up immediately (before the first decoded frame) so the
         // controls overlay — including the loading screen — can render via
         // overlay-add while a slow/non-faststart file is still opening, instead of
