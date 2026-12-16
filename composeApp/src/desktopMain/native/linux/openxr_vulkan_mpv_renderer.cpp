@@ -344,6 +344,7 @@ private:
     std::array<EyeSwapchain, 2> controllerSwapchains_{};
     VrVulkanControllerModels controllerModels_;
     bool controllerOverlayReady_ = false;
+    bool controllerLayerReported_ = false;
     OpenXrVulkanSwapchain cinemaSwapchain_;
     VrVulkanSourceImage sourceImage_;
     VrVulkanProjection projection_;
@@ -1093,7 +1094,8 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
         return false;
     }
     if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=models");
-    controllerModels_.update(frame.predictedDisplayTime, modelsChanged);
+    controllerModels_.update(frame.predictedDisplayTime, modelsChanged,
+                             aimPoses_, controllerTracked_);
     if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=complete");
     if (!frame.shouldRender) return session_->endFrame(frame, {}, &lastFrameError_);
     bool mpvRendered = false;
@@ -1118,6 +1120,12 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
         }
         layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&cinemaLayer_));
         if (controllerOverlayReady_) {
+            if (!controllerLayerReported_) {
+                log("event=VULKAN_CONTROLLER_LAYER_SUBMITTED mode=cinema tracked-left=" +
+                    std::to_string(controllerTracked_[0]) + " tracked-right=" +
+                    std::to_string(controllerTracked_[1]));
+                controllerLayerReported_ = true;
+            }
             controllerProjectionViews = {controllerSwapchains_[0].layerView,
                                          controllerSwapchains_[1].layerView};
             controllerProjection.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
@@ -1144,6 +1152,12 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
         projectionLayer.views = layerViews.data();
         layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&projectionLayer));
         if (controllerOverlayReady_) {
+            if (!controllerLayerReported_) {
+                log("event=VULKAN_CONTROLLER_LAYER_SUBMITTED mode=immersive tracked-left=" +
+                    std::to_string(controllerTracked_[0]) + " tracked-right=" +
+                    std::to_string(controllerTracked_[1]));
+                controllerLayerReported_ = true;
+            }
             controllerProjectionViews = {controllerSwapchains_[0].layerView,
                                          controllerSwapchains_[1].layerView};
             controllerProjection.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
@@ -1192,6 +1206,7 @@ void OpenXrVulkanMpvRenderer::Impl::destroySessionResources() {
     mpvReady_ = VK_NULL_HANDLE;
     sourceImageValid_ = cinemaImageValid_ = false;
     controllerOverlayReady_ = false;
+    controllerLayerReported_ = false;
     sourceFrameSubmitted_ = false;
     sourceLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
     resourceMode_ = VrDisplayMode::Flat;

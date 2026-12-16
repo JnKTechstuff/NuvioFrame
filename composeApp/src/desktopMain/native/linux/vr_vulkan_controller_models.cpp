@@ -133,6 +133,9 @@ struct VrVulkanControllerModels::Impl {
         std::unordered_map<std::string, size_t> nodeStateIndices;
         XrPosef pose{};
         bool poseValid = false;
+        bool poseDiagnosticLogged = false;
+        bool poseValidLogged = false;
+        bool aimFallbackLogged = false;
     };
     struct Target {
         struct Depth {
@@ -180,6 +183,10 @@ struct VrVulkanControllerModels::Impl {
     std::vector<Target> targets;
     std::vector<Model> models;
     Texture whiteTexture;
+    Buffer rayVertices;
+    Buffer rayIndices;
+    std::array<XrPosef, 2> aimPoses{};
+    std::array<bool, 2> aimTracked{};
     bool supported = false;
     bool dirty = true;
     std::chrono::steady_clock::time_point nextEnumeration{};
@@ -200,7 +207,8 @@ struct VrVulkanControllerModels::Impl {
     bool createPipeline(std::string *error);
     bool createTargets(const std::vector<OpenXrVulkanSwapchain *> &swapchains,
                        std::string *error);
-    void update(XrTime time, bool changed);
+    void update(XrTime time, bool changed, const std::array<XrPosef, 2> &poses,
+                const std::array<bool, 2> &tracked);
     void enumerateModels();
     void updateModel(Model &model, XrTime time);
     bool hasVisibleModels() const;
@@ -807,7 +815,11 @@ bool VrVulkanControllerModels::Impl::createModelAsset(
         XR_TYPE_INTERACTION_RENDER_MODEL_TOP_LEVEL_USER_PATH_GET_INFO_EXT};
     pathInfo.topLevelUserPathCount = static_cast<uint32_t>(userPaths.size());
     pathInfo.topLevelUserPaths = userPaths.data();
-    getModelUserPath(model.handle, &pathInfo, &model.userPath);
+    const XrResult pathResult = getModelUserPath(model.handle, &pathInfo, &model.userPath);
+    log("event=VULKAN_CONTROLLER_USER_PATH id=" + std::to_string(id) +
+        " result=" + xrError(instance, pathResult) +
+        " hand=" + (model.userPath == userPaths[0] ? "left" :
+                     model.userPath == userPaths[1] ? "right" : "unknown"));
 
     XrRenderModelPropertiesGetInfoEXT propertiesInfo{XR_TYPE_RENDER_MODEL_PROPERTIES_GET_INFO_EXT};
     XrRenderModelPropertiesEXT properties{XR_TYPE_RENDER_MODEL_PROPERTIES_EXT};
@@ -961,12 +973,49 @@ void VrVulkanControllerModels::Impl::updateModel(Model &model, XrTime time) {
     const XrResult result = xrLocateSpace(model.space, baseSpace, time, &location);
     const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT |
                                        XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-    if (XR_FAILED(result) || (location.locationFlags & valid) != valid) return;
+    if (XR_FAILED(result) || (location.locationFlags & valid) != valid) {
+        if (!model.poseDiagnosticLogged) {
+            log("event=VULKAN_CONTROLLER_MODEL_POSE_INVALID id=" + std::to_string(model.id) +
+                " result=" + xrError(instance, result) +
+                " flags=" + std::to_string(location.locationFlags));
+            model.poseDiagnosticLogged = true;
+        }
+        // Some runtimes expose the render-model asset before its model space
+        // tracks. Keep the runtime mesh visible using the active hand aim pose.
+        for (size_t hand = 0; hand < userPaths.size(); ++hand) {
+            if (model.userPath == userPaths[hand] && aimTracked[hand]) {
+                model.pose = aimPoses[hand];
+                model.poseValid = true;
+                if (!model.aimFallbackLogged) {
+                    log("event=VULKAN_CONTROLLER_MODEL_AIM_FALLBACK id=" +
+                        std::to_string(model.id) + " hand=" + std::to_string(hand));
+                    model.aimFallbackLogged = true;
+                }
+                return;
+            }
+        }
+        return;
+    }
+    if (model.poseDiagnosticLogged) {
+        log("event=VULKAN_CONTROLLER_MODEL_POSE_RECOVERED id=" + std::to_string(model.id));
+        model.poseDiagnosticLogged = false;
+    }
     model.pose = location.pose;
     model.poseValid = true;
+    model.aimFallbackLogged = false;
+    if (!model.poseValidLogged) {
+        log("event=VULKAN_CONTROLLER_MODEL_POSE_VALID id=" + std::to_string(model.id) +
+            " position=" + std::to_string(model.pose.position.x) + "," +
+            std::to_string(model.pose.position.y) + "," +
+            std::to_string(model.pose.position.z));
+        model.poseValidLogged = true;
+    }
 }
 
-void VrVulkanControllerModels::Impl::update(XrTime time, bool changed) {
+void VrVulkanControllerModels::Impl::update(XrTime time, bool changed,
+    const std::array<XrPosef, 2> &poses, const std::array<bool, 2> &tracked) {
+    aimPoses = poses;
+    aimTracked = tracked;
     if (changed) dirty = true;
     const auto now = std::chrono::steady_clock::now();
     if (dirty || (models.empty() && now >= nextEnumeration)) {
@@ -978,6 +1027,8 @@ void VrVulkanControllerModels::Impl::update(XrTime time, bool changed) {
 }
 
 bool VrVulkanControllerModels::Impl::hasVisibleModels() const {
+    if (std::any_of(aimTracked.begin(), aimTracked.end(), [](bool tracked) { return tracked; }))
+        return true;
     return std::any_of(models.begin(), models.end(),
         [](const Model &model) { return model.poseValid; });
 }
@@ -1068,6 +1119,22 @@ bool VrVulkanControllerModels::Impl::record(
                 }
         }
     }
+    if (rayVertices.handle && rayIndices.handle && whiteTexture.descriptor) {
+        const VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(command, 0, 1, &rayVertices.handle, &offset);
+        vkCmdBindIndexBuffer(command, rayIndices.handle, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS,
+            pipelineLayout, 0, 1, &whiteTexture.descriptor, 0, nullptr);
+        for (size_t hand = 0; hand < aimTracked.size(); ++hand) {
+            if (!aimTracked[hand]) continue;
+            struct Push { Mat4 mvp; std::array<float, 4> color; } push{
+                multiply(vp, poseMatrix(aimPoses[hand])), {0.72f, 0.88f, 1.0f, 0.7f}};
+            vkCmdPushConstants(command, pipelineLayout,
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof(push), &push);
+            vkCmdDrawIndexed(command, 12, 1, 0, 0, 0);
+        }
+    }
     vkCmdEndRenderPass(command);
     return true;
 }
@@ -1142,6 +1209,23 @@ bool VrVulkanControllerModels::create(
         destroy();
         return false;
     }
+    // Two crossed, narrow quads remain visible from either eye and follow the
+    // OpenXR aim pose, independently of render-model availability.
+    const Impl::Vertex ray[] = {
+        {{-0.002f, 0.0f, -0.04f}, {0, 0}}, {{0.002f, 0.0f, -0.04f}, {1, 0}},
+        {{-0.002f, 0.0f, -3.5f}, {0, 1}}, {{0.002f, 0.0f, -3.5f}, {1, 1}},
+        {{0.0f, -0.002f, -0.04f}, {0, 0}}, {{0.0f, 0.002f, -0.04f}, {1, 0}},
+        {{0.0f, -0.002f, -3.5f}, {0, 1}}, {{0.0f, 0.002f, -3.5f}, {1, 1}},
+    };
+    const uint32_t rayIndices[] = {0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7};
+    if (!impl->createBuffer(sizeof(ray), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                            ray, &impl->rayVertices, error) ||
+        !impl->createBuffer(sizeof(rayIndices), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                            rayIndices, &impl->rayIndices, error)) {
+        impl_ = std::move(impl);
+        destroy();
+        return false;
+    }
     const char *paths[] = {"/user/hand/left", "/user/hand/right"};
     for (size_t i = 0; i < impl->userPaths.size(); ++i)
         xrStringToPath(instance, paths[i], &impl->userPaths[i]);
@@ -1152,8 +1236,9 @@ bool VrVulkanControllerModels::create(
     return true;
 }
 
-void VrVulkanControllerModels::update(XrTime displayTime, bool modelListChanged) {
-    if (impl_ && available_) impl_->update(displayTime, modelListChanged);
+void VrVulkanControllerModels::update(XrTime displayTime, bool modelListChanged,
+    const std::array<XrPosef, 2> &aimPoses, const std::array<bool, 2> &aimTracked) {
+    if (impl_ && available_) impl_->update(displayTime, modelListChanged, aimPoses, aimTracked);
 }
 
 bool VrVulkanControllerModels::record(
@@ -1176,6 +1261,10 @@ void VrVulkanControllerModels::destroy() {
     }
     for (auto &model : impl.models) impl.destroyRuntimeModel(model);
     impl.models.clear();
+    if (impl.rayVertices.handle) vkDestroyBuffer(impl.device, impl.rayVertices.handle, nullptr);
+    if (impl.rayVertices.memory) vkFreeMemory(impl.device, impl.rayVertices.memory, nullptr);
+    if (impl.rayIndices.handle) vkDestroyBuffer(impl.device, impl.rayIndices.handle, nullptr);
+    if (impl.rayIndices.memory) vkFreeMemory(impl.device, impl.rayIndices.memory, nullptr);
     const auto destroyTexture = [&](Impl::Texture &texture) {
         if (texture.descriptor && impl.descriptorPool)
             vkFreeDescriptorSets(impl.device, impl.descriptorPool, 1, &texture.descriptor);

@@ -4727,6 +4727,9 @@ send("controlsReady", 0);
 window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   const x = Math.max(0, Math.min(1, Number(normalizedX))) * window.innerWidth;
   const y = Math.max(0, Math.min(1, Number(normalizedY))) * window.innerHeight;
+  // Reveal controls before hit testing. The pointer may land on chrome that
+  // was hidden when the previous frame was composited into the video.
+  revealChrome();
   const target = document.elementFromPoint(x, y);
   if (!target) {
     if (click) send("vrPointerTarget", -1);
@@ -4750,6 +4753,8 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   const button = target.closest("button");
   const targetKind = range ? 2 : button ? 1 : target.closest("#seek, .progress, .volume-control, [data-command], a") ? 3 : 0;
   send("vrPointerTarget", targetKind);
+  const targetLabel = (button || range || target).getAttribute("aria-label") ||
+    (button || range || target).id || (button || range || target).tagName;
   if (range) {
     const rect = range.getBoundingClientRect();
     if (rect.width <= 0) return -2;
@@ -4767,19 +4772,19 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
       range.dispatchEvent(new Event("input", { bubbles: true }));
       range.dispatchEvent(new Event("change", { bubbles: true }));
     }
-    return targetKind;
+    return `${targetKind}:${targetLabel}:visible=${state.controlsVisible}`;
   }
   if (button) {
     const pointerOptions = { ...base, buttons: 1 };
     button.dispatchEvent(new PointerEvent("pointerdown", pointerOptions));
     button.dispatchEvent(new PointerEvent("pointerup", base));
     button.click();
-    return targetKind;
+    return `${targetKind}:${targetLabel}:visible=${state.controlsVisible}`;
   }
   // Seek bars and other custom controls depend on a pointer press/release
   // sequence. A synthetic click alone does not activate their handlers.
   target.dispatchEvent(new PointerEvent("pointerdown", { ...base, buttons: 1 }));
   target.dispatchEvent(new PointerEvent("pointerup", base));
   target.dispatchEvent(new MouseEvent("click", { ...base, detail: 1 }));
-  return targetKind;
+  return `${targetKind}:${targetLabel}:visible=${state.controlsVisible}`;
 };

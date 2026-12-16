@@ -5,6 +5,7 @@
 #include "openxr_vulkan_swapchain.h"
 
 #include <string>
+#include <array>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -26,7 +27,9 @@ public:
                 const std::vector<OpenXrVulkanSwapchain *> &viewSwapchains,
                 std::function<void(const std::string &)> logger,
                 std::string *error);
-    void update(XrTime displayTime, bool modelListChanged);
+    void update(XrTime displayTime, bool modelListChanged,
+                const std::array<XrPosef, 2> &aimPoses,
+                const std::array<bool, 2> &aimTracked);
     bool record(VkCommandBuffer commandBuffer, uint32_t eye, uint32_t imageIndex,
                 const XrView &view, std::string *error) const;
     bool available() const { return available_; }
