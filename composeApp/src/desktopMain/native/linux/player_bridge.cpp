@@ -2136,6 +2136,59 @@ void appendHardwareDiagnosticLine(const char *level, const std::string &prefix, 
         << redactDiagnosticText(text) << '\n';
 }
 
+void collectPreviousNativeCrash() {
+#if defined(__aarch64__)
+    const char *cacheDir = g_get_user_cache_dir();
+    if (!cacheDir || !*cacheDir) return;
+    const std::filesystem::path crashDir = std::filesystem::path(cacheDir) / "nuvio/crashes";
+    rlimit coreLimit{};
+    const bool hasCoreLimit = getrlimit(RLIMIT_CORE, &coreLimit) == 0;
+    appendHardwareDiagnosticLine("info", "nuvio-crash",
+        "event=CRASH_CAPTURE_READY report-dir=" + crashDir.string() +
+        " core-limit=" + (!hasCoreLimit ? "unknown" :
+            coreLimit.rlim_cur == RLIM_INFINITY ? "unlimited" : std::to_string(coreLimit.rlim_cur)));
+    std::error_code ec;
+    if (!std::filesystem::is_directory(crashDir, ec)) return;
+    std::filesystem::path newest;
+    std::filesystem::file_time_type newestTime{};
+    for (std::filesystem::directory_iterator it(crashDir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        const std::string name = it->path().filename().string();
+        if (name.rfind("hs_err_pid", 0) != 0 || it->path().extension() != ".log") continue;
+        const auto time = it->last_write_time(ec);
+        if (ec) break;
+        if (newest.empty() || time > newestTime) { newest = it->path(); newestTime = time; }
+    }
+    if (newest.empty()) return;
+    const std::filesystem::path marker = crashDir / "last-reported-crash";
+    std::ifstream previous(marker);
+    std::string reported;
+    std::getline(previous, reported);
+    if (reported == newest.filename().string()) return;
+
+    std::ifstream report(newest);
+    if (!report) return;
+    std::string signal, frame, line;
+    bool nextFrame = false;
+    for (int i = 0; i < 120 && std::getline(report, line); ++i) {
+        if (line.rfind("#  SIG", 0) == 0 || line.rfind("#  EXCEPTION", 0) == 0)
+            signal = line.substr(0, 200);
+        if (nextFrame && (line.rfind("# C", 0) == 0 || line.rfind("# V", 0) == 0 ||
+                          line.rfind("# J", 0) == 0 || line.rfind("# j", 0) == 0)) {
+            frame = line.substr(0, 240);
+            nextFrame = false;
+        }
+        if (line.rfind("# Problematic frame:", 0) == 0) nextFrame = true;
+    }
+    appendHardwareDiagnosticLine("error", "nuvio-crash",
+        "event=PREVIOUS_NATIVE_CRASH report=" + newest.filename().string() +
+        " signal=" + (signal.empty() ? "unknown" : signal) +
+        " frame=" + (frame.empty() ? "unknown" : frame));
+    std::ofstream processed(marker, std::ios::trunc);
+    if (processed) processed << newest.filename().string() << '\n';
+#endif
+}
+
 void appendHardwareDiagnostic(const mpv_event_log_message *msg) {
     if (!msg || !msg->text || msg->log_level > MPV_LOG_LEVEL_V) return;
     std::string prefix = msg->prefix ? msg->prefix : "";
@@ -3117,6 +3170,8 @@ JNIEXPORT jlong JNICALL NP(create)(
         (foundMpv && mpvLibrary.dli_fname ? mpvLibrary.dli_fname : "unresolved") +
         " avcodec=" +
         (foundCodec && codecLibrary.dli_fname ? codecLibrary.dli_fname : "unresolved"));
+
+    collectPreviousNativeCrash();
 
     rememberAppXErrorHandler();
     auto *player = new Player();
