@@ -17,6 +17,7 @@ struct VrVulkanProjectionParams {
     int32_t projectionType = 0;
     int32_t stereoLayout = 0;
     int32_t eyeIndex = 0;
+    int32_t outputSrgb = 0;
 };
 
 // GPU-only equirectangular/fisheye projection from a cached mpv Vulkan image
@@ -55,6 +56,7 @@ private:
     VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
+    bool outputSrgb_ = false;
     std::vector<EyeTargets> eyes_;
 };
 

@@ -8,14 +8,20 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace nuvio {
@@ -103,6 +109,14 @@ Mat4 projectionMatrix(const XrFovf &fov) {
 } // namespace
 
 struct VrVulkanControllerModels::Impl {
+    struct ParseJob {
+        std::vector<uint8_t> asset;
+        cgltf_data *gltf = nullptr;
+        cgltf_result result = cgltf_result_invalid_gltf;
+        std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+        std::atomic<bool> complete{false};
+        ~ParseJob() { if (gltf) cgltf_free(gltf); }
+    };
     struct Buffer { VkBuffer handle = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; };
     struct Texture {
         VkImage image = VK_NULL_HANDLE;
@@ -125,6 +139,8 @@ struct VrVulkanControllerModels::Impl {
         XrPath userPath = XR_NULL_PATH;
         cgltf_data *gltf = nullptr;
         std::vector<uint8_t> asset;
+        std::shared_ptr<ParseJob> parseJob;
+        bool parseWaitLogged = false;
         std::vector<Texture> textures;
         std::unordered_map<const cgltf_texture *, Texture *> textureByAsset;
         std::vector<std::vector<Primitive>> meshes;
@@ -178,6 +194,7 @@ struct VrVulkanControllerModels::Impl {
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     std::vector<Target> targets;
     std::vector<Model> models;
+    std::unordered_set<XrRenderModelIdEXT> failedModelIds;
     Texture whiteTexture;
     bool supported = false;
     bool dirty = true;
@@ -852,17 +869,42 @@ bool VrVulkanControllerModels::Impl::createModelAsset(
     }
     destroyAsset(assetHandle);
     if (XR_FAILED(result)) return fail(error, "read SteamVR controller GLB asset: " + xrError(instance, result));
-    log("event=VULKAN_CONTROLLER_ASSET stage=parse id=" + std::to_string(id) +
-        " bytes=" + std::to_string(model.asset.size()));
-    cgltf_options options{};
-    if (model.asset.empty() || cgltf_parse(&options, model.asset.data(), model.asset.size(), &model.gltf) != cgltf_result_success ||
-        cgltf_load_buffers(&options, model.gltf, nullptr) != cgltf_result_success)
-        return fail(error, "parse SteamVR controller GLB asset");
-    log("event=VULKAN_CONTROLLER_ASSET stage=meshes id=" + std::to_string(id));
-    if (!compileMeshes(model, error)) return fail(error, "SteamVR controller GLB has no supported triangle meshes");
-    log("event=VULKAN_RUNTIME_CONTROLLER_MODEL_READY id=" + std::to_string(id) +
-        " primitives=" + std::to_string(model.meshes.size()) +
-        " animated-nodes=" + std::to_string(model.nodeStates.size()));
+    if (model.asset.size() < 12 || std::memcmp(model.asset.data(), "glTF", 4) != 0)
+        return fail(error, "SteamVR controller asset is not a GLB file");
+    const char *cacheDir = std::getenv("XDG_CACHE_HOME");
+    const char *homeDir = std::getenv("HOME");
+    if ((cacheDir && *cacheDir) || (homeDir && *homeDir)) {
+        const std::filesystem::path cacheRoot = cacheDir && *cacheDir
+            ? std::filesystem::path(cacheDir) : std::filesystem::path(homeDir) / ".cache";
+        const std::filesystem::path directory =
+            cacheRoot / "nuvio/diagnostics";
+        std::error_code fileError;
+        std::filesystem::create_directories(directory, fileError);
+        if (!fileError) {
+            const auto path = directory / ("controller-model-" + std::to_string(id) + ".glb");
+            std::ofstream saved(path, std::ios::binary | std::ios::trunc);
+            if (saved.write(reinterpret_cast<const char *>(model.asset.data()),
+                            static_cast<std::streamsize>(model.asset.size())))
+                log("event=VULKAN_CONTROLLER_ASSET_SAVED path=" + path.string() +
+                    " bytes=" + std::to_string(model.asset.size()));
+        }
+    }
+    auto job = std::make_shared<ParseJob>();
+    job->asset = std::move(model.asset);
+    try {
+        std::thread([job] {
+            cgltf_options options{};
+            options.type = cgltf_file_type_glb;
+            job->result = cgltf_parse(&options, job->asset.data(), job->asset.size(), &job->gltf);
+            if (job->result == cgltf_result_success)
+                job->result = cgltf_load_buffers(&options, job->gltf, nullptr);
+            job->complete.store(true, std::memory_order_release);
+        }).detach();
+    } catch (const std::system_error &threadError) {
+        return fail(error, "start SteamVR controller parser: " + std::string(threadError.what()));
+    }
+    model.parseJob = std::move(job);
+    log("event=VULKAN_CONTROLLER_ASSET stage=parse-queued id=" + std::to_string(id));
     return true;
 }
 
@@ -886,6 +928,7 @@ void VrVulkanControllerModels::Impl::destroyRuntimeModel(Model &model) {
     if (model.gltf) cgltf_free(model.gltf);
     model.gltf = nullptr;
     model.asset.clear();
+    model.parseJob.reset();
     if (model.space) xrDestroySpace(model.space);
     model.space = XR_NULL_HANDLE;
     if (model.handle && destroyModelFunc) destroyModelFunc(model.handle);
@@ -926,6 +969,7 @@ void VrVulkanControllerModels::Impl::enumerateModels() {
         } else ++it;
     }
     for (const auto id : ids) {
+        if (failedModelIds.count(id)) continue;
         if (std::any_of(models.begin(), models.end(), [id](const Model &model) { return model.id == id; }))
             continue;
         Model model;
@@ -933,6 +977,7 @@ void VrVulkanControllerModels::Impl::enumerateModels() {
         log("event=VULKAN_CONTROLLER_ENUM stage=load id=" + std::to_string(id));
         if (createModelAsset(id, &model, &error)) models.push_back(std::move(model));
         else {
+            failedModelIds.insert(id);
             destroyRuntimeModel(model);
             log("event=VULKAN_CONTROLLER_MODEL_LOAD_FAILED id=" + std::to_string(id) +
                 " reason=" + error);
@@ -966,19 +1011,61 @@ void VrVulkanControllerModels::Impl::updateModel(Model &model, XrTime time) {
 }
 
 void VrVulkanControllerModels::Impl::update(XrTime time, bool changed) {
-    if (changed) dirty = true;
+    if (changed) { dirty = true; failedModelIds.clear(); }
     const auto now = std::chrono::steady_clock::now();
     if (dirty || (models.empty() && now >= nextEnumeration)) {
         enumerateModels();
         dirty = false;
         nextEnumeration = now + std::chrono::seconds(5);
     }
-    for (auto &model : models) updateModel(model, time);
+    for (auto it = models.begin(); it != models.end();) {
+        Model &model = *it;
+        if (model.parseJob) {
+            const auto job = model.parseJob;
+            if (!job->complete.load(std::memory_order_acquire)) {
+                if (!model.parseWaitLogged && now - job->started > std::chrono::seconds(2)) {
+                    log("event=VULKAN_CONTROLLER_ASSET stage=parse-slow id=" +
+                        std::to_string(model.id));
+                    model.parseWaitLogged = true;
+                }
+                ++it;
+                continue;
+            }
+            if (job->result != cgltf_result_success) {
+                failedModelIds.insert(model.id);
+                log("event=VULKAN_CONTROLLER_MODEL_LOAD_FAILED id=" + std::to_string(model.id) +
+                    " reason=GLB-parse result=" + std::to_string(job->result));
+                destroyRuntimeModel(model);
+                it = models.erase(it);
+                continue;
+            }
+            model.gltf = job->gltf;
+            job->gltf = nullptr;
+            model.asset = std::move(job->asset);
+            model.parseJob.reset();
+            log("event=VULKAN_CONTROLLER_ASSET stage=meshes id=" + std::to_string(model.id) +
+                " bytes=" + std::to_string(model.asset.size()));
+            std::string error;
+            if (!compileMeshes(model, &error)) {
+                failedModelIds.insert(model.id);
+                log("event=VULKAN_CONTROLLER_MODEL_LOAD_FAILED id=" + std::to_string(model.id) +
+                    " reason=" + error);
+                destroyRuntimeModel(model);
+                it = models.erase(it);
+                continue;
+            }
+            log("event=VULKAN_RUNTIME_CONTROLLER_MODEL_READY id=" + std::to_string(model.id) +
+                " meshes=" + std::to_string(model.meshes.size()) +
+                " animated-nodes=" + std::to_string(model.nodeStates.size()));
+        }
+        updateModel(model, time);
+        ++it;
+    }
 }
 
 bool VrVulkanControllerModels::Impl::hasVisibleModels() const {
     return std::any_of(models.begin(), models.end(),
-        [](const Model &model) { return model.poseValid; });
+        [](const Model &model) { return model.gltf && model.poseValid; });
 }
 
 bool VrVulkanControllerModels::Impl::drawNode(

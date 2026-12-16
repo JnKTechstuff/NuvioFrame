@@ -12,7 +12,14 @@ layout(push_constant) uniform ProjectionParams {
     int projectionType;
     int stereoLayout;
     int eyeIndex;
+    int outputSrgb;
 } params;
+
+vec3 srgbToLinear(vec3 encoded) {
+    vec3 linearPart = encoded / 12.92;
+    vec3 curvedPart = pow((encoded + 0.055) / 1.055, vec3(2.4));
+    return mix(curvedPart, linearPart, lessThanEqual(encoded, vec3(0.04045)));
+}
 
 void main() {
     float tx = mix(params.fovTan.x, params.fovTan.y, uv.x);
@@ -87,5 +94,6 @@ void main() {
         dot(ray, normalize(aimRay)) > 0.99975) {
         color = vec4(0.15, 0.95, 0.75, 1.0);
     }
+    if (params.outputSrgb != 0) color.rgb = srgbToLinear(color.rgb);
     outColor = color;
 }

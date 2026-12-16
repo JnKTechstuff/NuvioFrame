@@ -12,6 +12,8 @@ namespace {
 
 static_assert(sizeof(VrVulkanProjectionParams) <= 128,
               "projection push constants exceed Vulkan's minimum guaranteed limit");
+static_assert(offsetof(VrVulkanProjectionParams, outputSrgb) == 64,
+              "projection push constants must match the fragment shader layout");
 
 bool fail(std::string *error, const std::string &message) {
     if (error) *error = message;
@@ -48,6 +50,9 @@ bool VrVulkanProjection::create(
         return fail(error, "Vulkan projection requires a device, sampled source, and eye swapchains");
     }
     device_ = device;
+    const VkFormat targetFormat = eyeSwapchains.front()->format();
+    outputSrgb_ = targetFormat == VK_FORMAT_R8G8B8A8_SRGB ||
+                  targetFormat == VK_FORMAT_B8G8R8A8_SRGB;
 
     VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     samplerInfo.magFilter = VK_FILTER_LINEAR;
@@ -327,8 +332,10 @@ bool VrVulkanProjection::recordEye(
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipelineLayout_, 0, 1, &descriptorSet_, 0, nullptr);
+    VrVulkanProjectionParams outputParams = params;
+    outputParams.outputSrgb = outputSrgb_ ? 1 : 0;
     vkCmdPushConstants(commandBuffer, pipelineLayout_, VK_SHADER_STAGE_FRAGMENT_BIT,
-                       0, sizeof(params), &params);
+                       0, sizeof(outputParams), &outputParams);
     vkCmdDraw(commandBuffer, 3, 1, 0, 0);
     vkCmdEndRenderPass(commandBuffer);
     return true;

@@ -646,7 +646,10 @@ bool OpenXrVulkanMpvRenderer::Impl::createVulkanResources(
     resourceMode_ = config.mode;
     log("event=VULKAN_TARGETS_READY mode=" + std::to_string(static_cast<int>(config.mode)) +
         " source=" + std::to_string(dimensions.first) + "x" +
-        std::to_string(dimensions.second) + " format=" + std::to_string(format));
+        std::to_string(dimensions.second) + " format=" + std::to_string(format) +
+        " source-transfer=srgb-encoded output-transfer=" +
+        ((format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_B8G8R8A8_SRGB)
+            ? "srgb-decode-and-encode" : "preserve-encoded"));
     return true;
 }
 
