@@ -27,7 +27,7 @@ OpenXrVulkanSwapchain::~OpenXrVulkanSwapchain() {
 bool OpenXrVulkanSwapchain::create(
     XrInstance instance, XrSession session, uint32_t width, uint32_t height, int64_t format,
     uint32_t sampleCount, uint32_t faceCount, uint32_t arraySize,
-    uint32_t mipCount, std::string *error) {
+    uint32_t mipCount, std::string *error, XrSwapchainUsageFlags extraUsage) {
     destroy();
     xrInstance_ = instance;
     if (instance == XR_NULL_HANDLE || session == XR_NULL_HANDLE || width == 0 || height == 0 ||
@@ -41,7 +41,7 @@ bool OpenXrVulkanSwapchain::create(
     // Color attachment supports direct mpv rendering; sampled usage is needed
     // by the later immersive projection and runtime-model composition passes.
     createInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
-                            XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+                            XR_SWAPCHAIN_USAGE_SAMPLED_BIT | extraUsage;
     createInfo.format = format;
     createInfo.sampleCount = sampleCount;
     createInfo.width = width;
@@ -78,7 +78,8 @@ bool OpenXrVulkanSwapchain::create(
         return fail(error, message);
     }
     format_ = static_cast<VkFormat>(format);
-    imageUsage_ = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    imageUsage_ = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                  ((extraUsage & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0);
     width_ = width;
     height_ = height;
     return true;

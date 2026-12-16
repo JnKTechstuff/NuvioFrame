@@ -27,6 +27,8 @@ public:
     bool setConfig(const VrPlaybackConfig &config, std::string *error) override;
     bool isRunning() const override;
     uint64_t videoFrameUpdateCount() const override;
+    bool setUiFrame(const uint8_t *bgra, uint32_t width, uint32_t height,
+                    uint32_t stride) override;
     void stop() override;
 
 private:

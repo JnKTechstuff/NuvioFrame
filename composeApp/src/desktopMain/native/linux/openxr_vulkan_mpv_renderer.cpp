@@ -67,6 +67,14 @@ std::pair<uint32_t, uint32_t> controllerLayerSize(
             std::max(1u, static_cast<uint32_t>(std::lround(height * scale)))};
 }
 
+constexpr uint32_t kUiWidth = 1280;
+constexpr uint32_t kUiHeight = 720;
+constexpr uint32_t kUiPanelWidth = kUiWidth / 2;
+constexpr float kUiPanelMeters = 1.05f;
+constexpr float kUiPanelCenterX = 0.58f;
+constexpr float kUiPanelCenterY = -0.55f;
+constexpr float kUiPanelDistance = 1.6f;
+
 } // namespace
 
 class OpenXrVulkanMpvRenderer::Impl {
@@ -135,6 +143,19 @@ public:
 
     uint64_t videoFrameUpdateCount() const {
         return videoFrameUpdates_.load(std::memory_order_relaxed);
+    }
+
+    bool setUiFrame(const uint8_t *bgra, uint32_t width, uint32_t height,
+                    uint32_t stride) {
+        if (!bgra || width != kUiWidth || height != kUiHeight ||
+            stride < width * 4 || stride > width * 8) return false;
+        std::lock_guard<std::mutex> lock(uiFrameMutex_);
+        uiFrame_.resize(static_cast<size_t>(width) * height * 4);
+        for (uint32_t y = 0; y < height; ++y)
+            std::memcpy(uiFrame_.data() + static_cast<size_t>(y) * width * 4,
+                        bgra + static_cast<size_t>(y) * stride, width * 4);
+        ++uiFrameGeneration_;
+        return true;
     }
 
 private:
@@ -307,6 +328,11 @@ private:
                       const std::vector<XrView> &views);
     bool submitAndWait(bool mpvRendered, VkPipelineStageFlags waitStage, std::string *error);
     bool updateActions(XrTime displayTime, const VrPlaybackConfig &config);
+    bool createUiResources(const std::vector<int64_t> &formats, std::string *error);
+    bool recordUiUpload(VkCommandBuffer command, std::string *error);
+    bool finishUiUpload(std::string *error);
+    void anchorUiPanels(const std::vector<XrView> &views);
+    void destroyUiResources();
     void destroySessionResources();
     void destroyGraphics();
     void finishInitialization(bool success, const std::string &error);
@@ -346,6 +372,20 @@ private:
     bool controllerOverlayReady_ = false;
     bool controllerLayerReported_ = false;
     OpenXrVulkanSwapchain cinemaSwapchain_;
+    OpenXrVulkanSwapchain uiSwapchain_;
+    VkBuffer uiStaging_ = VK_NULL_HANDLE;
+    VkDeviceMemory uiStagingMemory_ = VK_NULL_HANDLE;
+    VkFormat uiFormat_ = VK_FORMAT_UNDEFINED;
+    bool uiImageValid_ = false;
+    bool uiLayersReported_ = false;
+    bool uiAnchored_ = false;
+    XrVector3f uiAnchorOrigin_{};
+    float uiYaw_ = 0.0f;
+    bool uiUploadAcquired_ = false;
+    uint64_t uiUploadedGeneration_ = 0;
+    std::mutex uiFrameMutex_;
+    std::vector<uint8_t> uiFrame_;
+    uint64_t uiFrameGeneration_ = 0;
     VrVulkanSourceImage sourceImage_;
     VrVulkanProjection projection_;
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
@@ -377,11 +417,13 @@ private:
     std::array<XrPosef, 2> aimPoses_{};
     std::array<bool, 2> controllerClickDown_{false, false};
     std::array<bool, 2> controllerTracked_{false, false};
+    std::array<float, 2> uiRayDistances_{3.5f, 3.5f};
     bool controllerAimValid_ = false;
     XrVector3f controllerAimDirection_{0.0f, 0.0f, -1.0f};
     float cursorU_ = 0.5f;
     float cursorV_ = 0.5f;
     bool cursorValid_ = false;
+    bool cursorOnUi_ = false;
     std::chrono::steady_clock::time_point lastPointerUpdate_{};
     uint64_t mpvCallNs_ = 0;
     uint64_t mpvCallMaxNs_ = 0;
@@ -390,6 +432,7 @@ private:
     uint64_t gpuWaitMaxNs_ = 0;
     uint64_t gpuWaitSamples_ = 0;
     XrCompositionLayerQuad cinemaLayer_{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    std::array<XrCompositionLayerQuad, 2> uiLayers_{};
 };
 
 bool OpenXrVulkanMpvRenderer::Impl::ensureSessionResources(
@@ -519,6 +562,7 @@ bool OpenXrVulkanMpvRenderer::Impl::createVulkanResources(
         for (auto &eye : eyeSwapchains_) eye.swapchain.destroy();
         for (auto &eye : controllerSwapchains_) eye.swapchain.destroy();
         cinemaSwapchain_.destroy();
+        destroyUiResources();
         sourceImage_.destroy();
         sourceImageValid_ = cinemaImageValid_ = false;
         resourceMode_ = VrDisplayMode::Flat;
@@ -624,6 +668,7 @@ bool OpenXrVulkanMpvRenderer::Impl::createVulkanResources(
     }
 
     if (!projection_.create(vulkan_.device(), sourceImage_.view(), targets, error)) return false;
+    if (!createUiResources(formats, error)) return false;
     if (commandPool_ == VK_NULL_HANDLE) {
         VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         poolInfo.queueFamilyIndex = vulkan_.queueFamilyIndex();
@@ -652,6 +697,184 @@ bool OpenXrVulkanMpvRenderer::Impl::createVulkanResources(
         ((format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_B8G8R8A8_SRGB)
             ? "srgb-decode-and-encode" : "preserve-encoded"));
     return true;
+}
+
+bool OpenXrVulkanMpvRenderer::Impl::createUiResources(
+    const std::vector<int64_t> &formats, std::string *error) {
+    std::string candidateError;
+    for (VkFormat candidate : {VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM,
+                               VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM}) {
+        if (std::find(formats.begin(), formats.end(), static_cast<int64_t>(candidate)) == formats.end())
+            continue;
+        if (uiSwapchain_.create(xrInstance_, session_->handle(), kUiWidth, kUiHeight,
+                candidate, 1, 1, 1, 1, &candidateError, XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT)) {
+            uiFormat_ = candidate;
+            break;
+        }
+        log("event=VULKAN_UI_FORMAT_REJECTED format=" + std::to_string(candidate) +
+            " reason=" + candidateError);
+    }
+    if (uiFormat_ == VK_FORMAT_UNDEFINED)
+        return fail(error, "OpenXR runtime has no transferable BGRA/RGBA swapchain for VR panels: " + candidateError);
+    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    info.size = static_cast<VkDeviceSize>(kUiWidth) * kUiHeight * 4;
+    info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkResult result = vkCreateBuffer(vulkan_.device(), &info, nullptr, &uiStaging_);
+    if (result != VK_SUCCESS) return fail(error, vkError("create VR UI staging buffer", result));
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(vulkan_.device(), uiStaging_, &requirements);
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(vulkan_.physicalDevice(), &memory);
+    uint32_t type = memory.memoryTypeCount;
+    for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+        if ((requirements.memoryTypeBits & (1u << i)) &&
+            (memory.memoryTypes[i].propertyFlags &
+             (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+             (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+            type = i;
+            break;
+        }
+    }
+    if (type == memory.memoryTypeCount) return fail(error, "VR UI staging buffer needs coherent host memory");
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = requirements.size;
+    allocation.memoryTypeIndex = type;
+    result = vkAllocateMemory(vulkan_.device(), &allocation, nullptr, &uiStagingMemory_);
+    if (result == VK_SUCCESS)
+        result = vkBindBufferMemory(vulkan_.device(), uiStaging_, uiStagingMemory_, 0);
+    if (result != VK_SUCCESS) return fail(error, vkError("allocate VR UI staging buffer", result));
+    for (size_t panel = 0; panel < uiLayers_.size(); ++panel) {
+        auto &layer = uiLayers_[panel];
+        layer = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+        layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        layer.space = session_->space();
+        layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        layer.subImage.swapchain = uiSwapchain_.handle();
+        layer.subImage.imageRect.offset = {static_cast<int32_t>(panel * kUiPanelWidth), 0};
+        layer.subImage.imageRect.extent = {static_cast<int32_t>(kUiPanelWidth),
+                                           static_cast<int32_t>(kUiHeight)};
+        layer.pose.orientation.w = 1.0f;
+        layer.pose.position = {panel == 0 ? -kUiPanelCenterX : kUiPanelCenterX,
+                               kUiPanelCenterY, -kUiPanelDistance};
+        layer.size = {kUiPanelMeters,
+                      kUiPanelMeters * static_cast<float>(kUiHeight) / kUiPanelWidth};
+    }
+    log("event=VULKAN_UI_PANELS_READY format=" + std::to_string(uiFormat_) +
+        " resolution=" + std::to_string(kUiWidth) + "x" + std::to_string(kUiHeight));
+    return true;
+}
+
+bool OpenXrVulkanMpvRenderer::Impl::recordUiUpload(
+    VkCommandBuffer command, std::string *error) {
+    std::unique_lock<std::mutex> lock(uiFrameMutex_);
+    if (uiFrameGeneration_ == uiUploadedGeneration_ ||
+        uiFrame_.size() != static_cast<size_t>(kUiWidth) * kUiHeight * 4) return true;
+    const uint64_t generation = uiFrameGeneration_;
+    void *mapped = nullptr;
+    VkResult result = vkMapMemory(vulkan_.device(), uiStagingMemory_, 0,
+                                  uiFrame_.size(), 0, &mapped);
+    if (result != VK_SUCCESS) return fail(error, vkError("map VR UI frame", result));
+    if (uiFormat_ == VK_FORMAT_B8G8R8A8_SRGB || uiFormat_ == VK_FORMAT_B8G8R8A8_UNORM) {
+        std::memcpy(mapped, uiFrame_.data(), uiFrame_.size());
+    } else {
+        auto *out = static_cast<uint8_t *>(mapped);
+        for (size_t i = 0; i < uiFrame_.size(); i += 4) {
+            out[i] = uiFrame_[i + 2]; out[i + 1] = uiFrame_[i + 1];
+            out[i + 2] = uiFrame_[i]; out[i + 3] = uiFrame_[i + 3];
+        }
+    }
+    vkUnmapMemory(vulkan_.device(), uiStagingMemory_);
+    lock.unlock();
+    uint32_t imageIndex = 0;
+    if (!uiSwapchain_.acquire(&imageIndex, error)) return false;
+    uiUploadAcquired_ = true;
+    VkBufferMemoryBarrier hostBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    hostBarrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+    hostBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    hostBarrier.srcQueueFamilyIndex = hostBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    hostBarrier.buffer = uiStaging_;
+    hostBarrier.size = VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                         1, &hostBarrier, 0, nullptr);
+    VkImageMemoryBarrier imageBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    imageBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    imageBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    imageBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    imageBarrier.srcQueueFamilyIndex = imageBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    imageBarrier.image = uiSwapchain_.image(imageIndex);
+    imageBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    imageBarrier.subresourceRange.levelCount = 1;
+    imageBarrier.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                         0, nullptr, 1, &imageBarrier);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    copy.imageSubresource.layerCount = 1;
+    copy.imageExtent = {kUiWidth, kUiHeight, 1};
+    vkCmdCopyBufferToImage(command, uiStaging_, imageBarrier.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    imageBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    imageBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+    imageBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    imageBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr,
+                         0, nullptr, 1, &imageBarrier);
+    uiUploadedGeneration_ = generation;
+    return true;
+}
+
+bool OpenXrVulkanMpvRenderer::Impl::finishUiUpload(std::string *error) {
+    if (!uiUploadAcquired_) return true;
+    uiUploadAcquired_ = false;
+    if (!uiSwapchain_.release(error)) return false;
+    uiImageValid_ = true;
+    return true;
+}
+
+void OpenXrVulkanMpvRenderer::Impl::destroyUiResources() {
+    uiSwapchain_.destroy();
+    if (uiStaging_) vkDestroyBuffer(vulkan_.device(), uiStaging_, nullptr);
+    if (uiStagingMemory_) vkFreeMemory(vulkan_.device(), uiStagingMemory_, nullptr);
+    uiStaging_ = VK_NULL_HANDLE;
+    uiStagingMemory_ = VK_NULL_HANDLE;
+    uiFormat_ = VK_FORMAT_UNDEFINED;
+    uiImageValid_ = false;
+    uiUploadAcquired_ = false;
+    uiLayersReported_ = false;
+    uiAnchored_ = false;
+    uiAnchorOrigin_ = {};
+    uiYaw_ = 0.0f;
+    uiUploadedGeneration_ = 0;
+}
+
+void OpenXrVulkanMpvRenderer::Impl::anchorUiPanels(const std::vector<XrView> &views) {
+    if (uiAnchored_ || views.size() < 2) return;
+    uiAnchorOrigin_ = {(views[0].pose.position.x + views[1].pose.position.x) * 0.5f,
+                       (views[0].pose.position.y + views[1].pose.position.y) * 0.5f,
+                       (views[0].pose.position.z + views[1].pose.position.z) * 0.5f};
+    const auto &q = views[0].pose.orientation;
+    const float forwardX = -2.0f * (q.x * q.z + q.w * q.y);
+    const float forwardZ = -(1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+    uiYaw_ = std::atan2(-forwardX, -forwardZ);
+    const float c = std::cos(uiYaw_), s = std::sin(uiYaw_);
+    for (size_t panel = 0; panel < uiLayers_.size(); ++panel) {
+        const float localX = panel == 0 ? -kUiPanelCenterX : kUiPanelCenterX;
+        auto &pose = uiLayers_[panel].pose;
+        pose.position = {uiAnchorOrigin_.x + c * localX - s * kUiPanelDistance,
+                         uiAnchorOrigin_.y + kUiPanelCenterY,
+                         uiAnchorOrigin_.z - s * localX - c * kUiPanelDistance};
+        pose.orientation = {0.0f, std::sin(uiYaw_ * 0.5f), 0.0f,
+                            std::cos(uiYaw_ * 0.5f)};
+    }
+    uiAnchored_ = true;
+    log("event=VULKAN_UI_PANELS_ANCHORED origin=" +
+        std::to_string(uiAnchorOrigin_.x) + "," +
+        std::to_string(uiAnchorOrigin_.y) + "," +
+        std::to_string(uiAnchorOrigin_.z) + " yaw=" + std::to_string(uiYaw_));
 }
 
 bool OpenXrVulkanMpvRenderer::Impl::updateSourceImage(bool *rendered) {
@@ -755,7 +978,8 @@ bool OpenXrVulkanMpvRenderer::Impl::renderImmersive(
                                   views[eye].pose.orientation.z,
                                   views[eye].pose.orientation.w};
         params.controllerAim = {controllerAimDirection_.x, controllerAimDirection_.y,
-                                controllerAimDirection_.z, controllerAimValid_ ? 1.0f : 0.0f};
+                                controllerAimDirection_.z,
+                                controllerAimValid_ && !cursorOnUi_ ? 1.0f : 0.0f};
         params.contentYaw = config.yawRadians;
         params.projectionType = static_cast<int32_t>(config.projection);
         params.stereoLayout = static_cast<int32_t>(config.stereo);
@@ -787,6 +1011,7 @@ bool OpenXrVulkanMpvRenderer::Impl::renderImmersive(
                 static_cast<int32_t>(controllerSwapchains_[eye].swapchain.height())};
         }
     }
+    if (!recordUiUpload(commandBuffer_, &lastFrameError_)) return false;
     result = vkEndCommandBuffer(commandBuffer_);
     if (result != VK_SUCCESS) {
         for (auto &eye : eyeSwapchains_) if (eye.swapchain.isAcquired()) eye.swapchain.release(nullptr);
@@ -801,6 +1026,7 @@ bool OpenXrVulkanMpvRenderer::Impl::renderImmersive(
         lastFrameError_ = error;
         return false;
     }
+    if (!finishUiUpload(&lastFrameError_)) return false;
     for (uint32_t eye = 0; eye < eyeSwapchains_.size(); ++eye) {
         auto &target = eyeSwapchains_[eye];
         if (!target.swapchain.release(&lastFrameError_)) return false;
@@ -827,8 +1053,9 @@ bool OpenXrVulkanMpvRenderer::Impl::renderCinema(
     controllerOverlayReady_ = false;
     const bool renderControllers = controllerModels_.hasVisibleModels() &&
         views.size() == controllerSwapchains_.size();
-    const bool cursorChanged = cursorValid_ != cinemaCursorValid_ ||
-        (cursorValid_ && (cursorU_ != cinemaCursorU_ || cursorV_ != cinemaCursorV_));
+    const bool videoCursorValid = cursorValid_ && !cursorOnUi_;
+    const bool cursorChanged = videoCursorValid != cinemaCursorValid_ ||
+        (videoCursorValid && (cursorU_ != cinemaCursorU_ || cursorV_ != cinemaCursorV_));
     const bool redrawCinema = !cinemaImageValid_ || sourceFrameSubmitted_ || cursorChanged;
     uint32_t imageIndex = 0;
     if (redrawCinema && !cinemaSwapchain_.acquire(&imageIndex, &lastFrameError_)) return false;
@@ -850,7 +1077,12 @@ bool OpenXrVulkanMpvRenderer::Impl::renderCinema(
                                          std::cos(config.yawRadians * 0.5f)};
         cinemaLayer_.size = {config.widthMeters, config.widthMeters / aspect};
     };
-    if (!redrawCinema && !renderControllers) {
+    bool uiUpdateNeeded = false;
+    {
+        std::lock_guard<std::mutex> lock(uiFrameMutex_);
+        uiUpdateNeeded = uiFrameGeneration_ != uiUploadedGeneration_;
+    }
+    if (!redrawCinema && !renderControllers && !uiUpdateNeeded) {
         updateCinemaLayer();
         return true;
     }
@@ -875,7 +1107,7 @@ bool OpenXrVulkanMpvRenderer::Impl::renderCinema(
         const float videoAspect = config.videoAspect > 0.0f && std::isfinite(config.videoAspect)
             ? config.videoAspect : static_cast<float>(config.videoWidth) /
                 std::max(1, config.videoHeight);
-        params.controllerAim = {cursorU_, cursorV_, videoAspect, cursorValid_ ? 1.0f : 0.0f};
+        params.controllerAim = {cursorU_, cursorV_, videoAspect, videoCursorValid ? 1.0f : 0.0f};
         params.eyeIndex = 0;
         if (!projection_.recordEye(commandBuffer_, 0, imageIndex, params, &lastFrameError_)) {
             cinemaSwapchain_.release(nullptr);
@@ -903,6 +1135,7 @@ bool OpenXrVulkanMpvRenderer::Impl::renderCinema(
                 static_cast<int32_t>(controllerSwapchains_[eye].swapchain.height())};
         }
     }
+    if (!recordUiUpload(commandBuffer_, &lastFrameError_)) return false;
     result = vkEndCommandBuffer(commandBuffer_);
     if (result != VK_SUCCESS) {
         if (cinemaSwapchain_.isAcquired()) cinemaSwapchain_.release(nullptr);
@@ -920,13 +1153,14 @@ bool OpenXrVulkanMpvRenderer::Impl::renderCinema(
         lastFrameError_ = error;
         return false;
     }
+    if (!finishUiUpload(&lastFrameError_)) return false;
     if (redrawCinema && !cinemaSwapchain_.release(&lastFrameError_)) return false;
     for (uint32_t eye = 0; eye < controllerSwapchains_.size() && renderControllers; ++eye) {
         if (!controllerSwapchains_[eye].swapchain.release(&lastFrameError_)) return false;
     }
     if (redrawCinema) {
         cinemaImageValid_ = true;
-        cinemaCursorValid_ = cursorValid_;
+        cinemaCursorValid_ = videoCursorValid;
         cinemaCursorU_ = cursorU_;
         cinemaCursorV_ = cursorV_;
     }
@@ -949,9 +1183,11 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
     }
     std::array<bool, 2> pressed{};
     std::array<bool, 2> cursorHit{};
+    std::array<bool, 2> uiHit{};
     std::array<float, 2> cursorX{0.5f, 0.5f}, cursorY{0.5f, 0.5f};
     controllerAimValid_ = false;
     for (size_t hand = 0; hand < handPaths_.size(); ++hand) {
+        uiRayDistances_[hand] = 3.5f;
         controllerTracked_[hand] = false;
         XrActionStateGetInfo selectInfo{XR_TYPE_ACTION_STATE_GET_INFO};
         selectInfo.action = selectAction_;
@@ -989,6 +1225,35 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
         if (hand == 1 || !controllerAimValid_) {
             controllerAimDirection_ = direction;
             controllerAimValid_ = true;
+        }
+        const float cUi = std::cos(uiYaw_), sUi = std::sin(uiYaw_);
+        const float localOriginX = cUi * (location.pose.position.x - uiAnchorOrigin_.x) -
+                                   sUi * (location.pose.position.z - uiAnchorOrigin_.z);
+        const float localOriginY = location.pose.position.y - uiAnchorOrigin_.y;
+        const float localOriginZ = sUi * (location.pose.position.x - uiAnchorOrigin_.x) +
+                                   cUi * (location.pose.position.z - uiAnchorOrigin_.z);
+        const float localDirectionX = cUi * direction.x - sUi * direction.z;
+        const float localDirectionZ = sUi * direction.x + cUi * direction.z;
+        if (uiAnchored_ && uiImageValid_ && localDirectionZ < -0.001f) {
+            const float distance = (-kUiPanelDistance - localOriginZ) / localDirectionZ;
+            if (distance > 0.0f) {
+                const float x = localOriginX + distance * localDirectionX;
+                const float y = localOriginY + distance * direction.y;
+                const float halfWidth = kUiPanelMeters * 0.5f;
+                const float halfHeight = halfWidth * kUiHeight / kUiPanelWidth;
+                for (size_t panel = 0; panel < uiLayers_.size(); ++panel) {
+                    const float center = panel == 0 ? -kUiPanelCenterX : kUiPanelCenterX;
+                    if (std::abs(x - center) > halfWidth ||
+                        std::abs(y - kUiPanelCenterY) > halfHeight) continue;
+                    cursorHit[hand] = uiHit[hand] = true;
+                    uiRayDistances_[hand] = distance;
+                    cursorX[hand] = (static_cast<float>(panel) +
+                        0.5f + (x - center) / kUiPanelMeters) * 0.5f;
+                    cursorY[hand] = 0.5f - (y - kUiPanelCenterY) / (2.0f * halfHeight);
+                    break;
+                }
+                if (uiHit[hand]) continue;
+            }
         }
         if (config.mode == VrDisplayMode::Cinema) {
             const float c = std::cos(config.yawRadians), s = std::sin(config.yawRadians);
@@ -1052,19 +1317,23 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
         }
     }
     const size_t pointerHand = cursorHit[1] ? 1 : cursorHit[0] ? 0 : 2;
+    const bool wasOnUi = cursorOnUi_;
     cursorValid_ = pointerHand < handPaths_.size();
+    cursorOnUi_ = cursorValid_ && uiHit[pointerHand];
+    if (wasOnUi && !cursorOnUi_ && pointer_) pointer_(-1.0, -1.0, false);
     if (cursorValid_) {
         cursorU_ = cursorX[pointerHand];
         cursorV_ = cursorY[pointerHand];
         const auto now = std::chrono::steady_clock::now();
-        if (pointer_ && (now - lastPointerUpdate_ >= std::chrono::milliseconds(11))) {
+        if (cursorOnUi_ && pointer_ &&
+            (now - lastPointerUpdate_ >= std::chrono::milliseconds(11))) {
             pointer_(cursorU_, cursorV_, false);
             lastPointerUpdate_ = now;
         }
     }
     for (size_t hand = 0; hand < pressed.size(); ++hand) {
         if (!pressed[hand]) continue;
-        if (cursorHit[hand] && pointer_) pointer_(cursorX[hand], cursorY[hand], true);
+        if (uiHit[hand] && pointer_) pointer_(cursorX[hand], cursorY[hand], true);
         else if (hand == 1) {
             // The XR render thread must never wait for the mpv core, which
             // can itself be waiting for this thread to render a frame.
@@ -1095,7 +1364,7 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
     }
     if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=models");
     controllerModels_.update(frame.predictedDisplayTime, modelsChanged,
-                             aimPoses_, controllerTracked_);
+                             aimPoses_, controllerTracked_, uiRayDistances_);
     if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=complete");
     if (!frame.shouldRender) return session_->endFrame(frame, {}, &lastFrameError_);
     bool mpvRendered = false;
@@ -1109,11 +1378,11 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
     XrCompositionLayerProjection controllerProjection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     if (config.mode == VrDisplayMode::Cinema) {
         std::vector<XrView> views;
-        if (controllerModels_.hasVisibleModels() &&
-            !session_->locateViews(frame.predictedDisplayTime, &views, &lastFrameError_)) {
+        if (!session_->locateViews(frame.predictedDisplayTime, &views, &lastFrameError_)) {
             session_->endFrame(frame, {}, nullptr);
             return false;
         }
+        anchorUiPanels(views);
         if (!renderCinema(config, frame, views)) {
             session_->endFrame(frame, {}, nullptr);
             return false;
@@ -1134,6 +1403,20 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
             controllerProjection.views = controllerProjectionViews.data();
             layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&controllerProjection));
         }
+        if (uiImageValid_) {
+            for (auto &layer : uiLayers_)
+                layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&layer));
+            if (!uiLayersReported_) {
+                log("event=VULKAN_UI_PANELS_SUBMITTED count=2 mode=cinema");
+                uiLayersReported_ = true;
+            }
+        }
+        if (controllerOverlayReady_ && uiImageValid_) {
+            // Composite the tracked hands/rays in front of both floating panels.
+            auto *controller = layers[layers.size() - 3];
+            layers.erase(layers.end() - 3);
+            layers.push_back(controller);
+        }
     } else {
         std::vector<XrView> views;
         if (!session_->locateViews(frame.predictedDisplayTime, &views, &lastFrameError_) ||
@@ -1141,6 +1424,7 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
             session_->endFrame(frame, {}, nullptr);
             return false;
         }
+        anchorUiPanels(views);
         XrCompositionLayerProjection projectionLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
         projectionLayer.space = session_->space();
         projectionLayer.viewCount = static_cast<uint32_t>(eyeSwapchains_.size());
@@ -1166,6 +1450,20 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
             controllerProjection.views = controllerProjectionViews.data();
             layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&controllerProjection));
         }
+        if (uiImageValid_) {
+            for (auto &layer : uiLayers_)
+                layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader *>(&layer));
+            if (!uiLayersReported_) {
+                log("event=VULKAN_UI_PANELS_SUBMITTED count=2 mode=immersive");
+                uiLayersReported_ = true;
+            }
+        }
+        if (controllerOverlayReady_ && uiImageValid_) {
+            // Keep the runtime controller visuals above the floating UI.
+            auto *controller = layers[layers.size() - 3];
+            layers.erase(layers.end() - 3);
+            layers.push_back(controller);
+        }
         if (!session_->endFrame(frame, layers, &lastFrameError_)) return false;
         if (mpvRendered) mpvTarget_->reportSwap();
         ++xrFrameCount_;
@@ -1187,6 +1485,7 @@ void OpenXrVulkanMpvRenderer::Impl::destroySessionResources() {
     for (auto &eye : eyeSwapchains_) eye.swapchain.destroy();
     for (auto &eye : controllerSwapchains_) eye.swapchain.destroy();
     cinemaSwapchain_.destroy();
+    destroyUiResources();
     sourceImage_.destroy();
     for (auto &space : aimSpaces_) {
         if (space != XR_NULL_HANDLE) xrDestroySpace(space);
@@ -1280,6 +1579,11 @@ bool OpenXrVulkanMpvRenderer::isRunning() const {
 
 uint64_t OpenXrVulkanMpvRenderer::videoFrameUpdateCount() const {
     return impl_ ? impl_->videoFrameUpdateCount() : 0;
+}
+
+bool OpenXrVulkanMpvRenderer::setUiFrame(
+    const uint8_t *bgra, uint32_t width, uint32_t height, uint32_t stride) {
+    return impl_ && impl_->setUiFrame(bgra, width, height, stride);
 }
 
 void OpenXrVulkanMpvRenderer::stop() {

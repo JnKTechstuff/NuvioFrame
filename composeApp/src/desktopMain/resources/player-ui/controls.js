@@ -340,6 +340,7 @@ let state = {
   themeTextMutedColor: "rgba(255, 255, 255, .6)",
   themeBorderDefaultColor: "rgba(255, 255, 255, .12)",
   isPlaying: false,
+  vrPlaybackMode: "FLAT",
   isLoading: true,
   controlsVisible: true,
   parentalWarnings: [],
@@ -2766,6 +2767,7 @@ const isInteractingWithChrome = () =>
 
 const canAutoHideChrome = showOpening => Boolean(
   state.controlsVisible &&
+  state.vrPlaybackMode === "FLAT" &&
   !state.isLoading &&
   !activeModal &&
   !isScrubbing &&
@@ -2858,6 +2860,13 @@ const finishChromePointerInteraction = event => {
 };
 
 const renderChrome = () => {
+  const vrPanelMode = state.vrPlaybackMode && state.vrPlaybackMode !== "FLAT";
+  root.classList.toggle("vr-panel-mode", Boolean(vrPanelMode));
+  if (vrPanelMode && activeModal === "vr") {
+    activeModal = "";
+    setModalVisibility(vrModal, false, false);
+  }
+  if (vrPanelMode && !state.controlsVisible) state = { ...state, controlsVisible: true };
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
   const positionMs = isScrubbing ? scrubPositionMs : Math.max(0, Number(state.positionMs) || 0);
   const bufferedPositionMs = Math.max(0, Number(state.bufferedPositionMs) || 0);
@@ -2914,7 +2923,7 @@ const renderChrome = () => {
   setVisible(submitIntroButton, Boolean(state.showSubmitIntro));
   setVisible(videoSettingsButton, Boolean(state.showVideoSettings));
   setVisible(vrPlaybackButton, Boolean(state.vrPlaybackAvailable));
-  setVisible(vrControlsButton, Boolean(state.vrPlaybackAvailable && state.vrPlaybackMode !== "FLAT"));
+  setVisible(vrControlsButton, false);
   const vrModeLabel = state.vrPlaybackMode === "FLAT"
     ? (state.vrPlaybackEnableLabel || "Enable VR playback")
     : (state.vrPlaybackExitLabel || "Exit VR playback");
@@ -4724,13 +4733,37 @@ send("controlsReady", 0);
 
 // Native OpenXR controller ray input arrives in normalized coordinates so it
 // can interact with the same composited controls as mouse/touch input.
+let vrHoveredElement = null;
+const vrPointerIndicator = document.createElement("div");
+vrPointerIndicator.className = "vr-pointer-indicator";
+vrPointerIndicator.hidden = true;
+root.appendChild(vrPointerIndicator);
+
 window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
+  if (normalizedX < 0 || normalizedY < 0) {
+    if (vrHoveredElement) vrHoveredElement.classList.remove("vr-hover");
+    if (vrHoveredElement) send("vrPointerHover", -1);
+    vrHoveredElement = null;
+    vrPointerIndicator.hidden = true;
+    return "left-panel";
+  }
   const x = Math.max(0, Math.min(1, Number(normalizedX))) * window.innerWidth;
   const y = Math.max(0, Math.min(1, Number(normalizedY))) * window.innerHeight;
   // Reveal controls before hit testing. The pointer may land on chrome that
   // was hidden when the previous frame was composited into the video.
   revealChrome();
   const target = document.elementFromPoint(x, y);
+  vrPointerIndicator.hidden = false;
+  vrPointerIndicator.style.left = `${x}px`;
+  vrPointerIndicator.style.top = `${y}px`;
+  const hover = target && target.closest("button, input, [data-command], a, .progress, .volume-control");
+  if (vrHoveredElement !== hover) {
+    if (vrHoveredElement) vrHoveredElement.classList.remove("vr-hover");
+    vrHoveredElement = hover;
+    if (hover) hover.classList.add("vr-hover");
+    send("vrPointerHover", hover ? hover.matches('input[type="range"]') ? 2 :
+      hover.matches("button") ? 1 : 3 : -1);
+  }
   if (!target) {
     if (click) send("vrPointerTarget", -1);
     return -1;
@@ -4752,6 +4785,14 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   const range = target.closest('input[type="range"]');
   const button = target.closest("button");
   const targetKind = range ? 2 : button ? 1 : target.closest("#seek, .progress, .volume-control, [data-command], a") ? 3 : 0;
+  if (hover) {
+    hover.classList.add("vr-pressed");
+    vrPointerIndicator.classList.add("pressed");
+    window.setTimeout(() => {
+      hover.classList.remove("vr-pressed");
+      vrPointerIndicator.classList.remove("pressed");
+    }, 170);
+  }
   send("vrPointerTarget", targetKind);
   const targetLabel = (button || range || target).getAttribute("aria-label") ||
     (button || range || target).id || (button || range || target).tagName;

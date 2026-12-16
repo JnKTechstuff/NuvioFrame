@@ -29,7 +29,8 @@ public:
                 std::string *error);
     void update(XrTime displayTime, bool modelListChanged,
                 const std::array<XrPosef, 2> &aimPoses,
-                const std::array<bool, 2> &aimTracked);
+                const std::array<bool, 2> &aimTracked,
+                const std::array<float, 2> &rayDistances);
     bool record(VkCommandBuffer commandBuffer, uint32_t eye, uint32_t imageIndex,
                 const XrView &view, std::string *error) const;
     bool available() const { return available_; }

@@ -36,6 +36,7 @@ public:
     virtual bool setConfig(const VrPlaybackConfig &config, std::string *error) = 0;
     virtual bool isRunning() const = 0;
     virtual uint64_t videoFrameUpdateCount() const = 0;
+    virtual bool setUiFrame(const uint8_t *, uint32_t, uint32_t, uint32_t) { return false; }
     virtual void stop() = 0;
 };
 

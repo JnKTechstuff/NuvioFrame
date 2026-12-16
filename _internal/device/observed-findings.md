@@ -71,3 +71,8 @@ These notes summarize user-supplied headset logs and reports. They are observati
 6. VR exit must continue to restore 2D playback.
 
 For every new device run, capture build label, SteamOS/runtime version, selected mode, video codec/resolution, decoder and VO, frame advancement/drop data, OpenXR extension/action state, swapchain sizes, UI overlay dimensions, and VR exit outcome. Keep sensitive stream details out of logs.
+
+## `steamframe-hwdec (24).log` (2026-12-16)
+
+- Normal cinema playback and controller clicks work on device. The Steam Frame controller model remains invisible.
+- This log has the old `UI_POINTER_EVAL_COMPLETE target=1` format and lacks model-pose and controller-layer events added in build `0.01.35`. GitHub Actions completed `0.01.35`, but this capture does not establish that the headset ran it. Use a log from the installed build to distinguish model pose, geometry, and layer issues.

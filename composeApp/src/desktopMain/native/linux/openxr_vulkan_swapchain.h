@@ -21,7 +21,8 @@ public:
     bool create(XrInstance instance, XrSession session,
                 uint32_t width, uint32_t height,
                 int64_t format, uint32_t sampleCount, uint32_t faceCount,
-                uint32_t arraySize, uint32_t mipCount, std::string *error);
+                uint32_t arraySize, uint32_t mipCount, std::string *error,
+                XrSwapchainUsageFlags extraUsage = 0);
     void destroy();
     bool acquire(uint32_t *index, std::string *error);
     // Before release, the caller must wait for every Vulkan submission that

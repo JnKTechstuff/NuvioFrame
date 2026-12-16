@@ -187,6 +187,7 @@ struct VrVulkanControllerModels::Impl {
     Buffer rayIndices;
     std::array<XrPosef, 2> aimPoses{};
     std::array<bool, 2> aimTracked{};
+    std::array<float, 2> rayDistances{3.5f, 3.5f};
     bool supported = false;
     bool dirty = true;
     std::chrono::steady_clock::time_point nextEnumeration{};
@@ -208,7 +209,8 @@ struct VrVulkanControllerModels::Impl {
     bool createTargets(const std::vector<OpenXrVulkanSwapchain *> &swapchains,
                        std::string *error);
     void update(XrTime time, bool changed, const std::array<XrPosef, 2> &poses,
-                const std::array<bool, 2> &tracked);
+                const std::array<bool, 2> &tracked,
+                const std::array<float, 2> &distances);
     void enumerateModels();
     void updateModel(Model &model, XrTime time);
     bool hasVisibleModels() const;
@@ -1013,9 +1015,11 @@ void VrVulkanControllerModels::Impl::updateModel(Model &model, XrTime time) {
 }
 
 void VrVulkanControllerModels::Impl::update(XrTime time, bool changed,
-    const std::array<XrPosef, 2> &poses, const std::array<bool, 2> &tracked) {
+    const std::array<XrPosef, 2> &poses, const std::array<bool, 2> &tracked,
+    const std::array<float, 2> &distances) {
     aimPoses = poses;
     aimTracked = tracked;
+    rayDistances = distances;
     if (changed) dirty = true;
     const auto now = std::chrono::steady_clock::now();
     if (dirty || (models.empty() && now >= nextEnumeration)) {
@@ -1127,8 +1131,11 @@ bool VrVulkanControllerModels::Impl::record(
             pipelineLayout, 0, 1, &whiteTexture.descriptor, 0, nullptr);
         for (size_t hand = 0; hand < aimTracked.size(); ++hand) {
             if (!aimTracked[hand]) continue;
+            Mat4 rayScale = identity();
+            rayScale.v[10] = std::clamp(rayDistances[hand] / 3.5f, 0.02f, 1.0f);
             struct Push { Mat4 mvp; std::array<float, 4> color; } push{
-                multiply(vp, poseMatrix(aimPoses[hand])), {0.72f, 0.88f, 1.0f, 0.7f}};
+                multiply(vp, multiply(poseMatrix(aimPoses[hand]), rayScale)),
+                {0.72f, 0.88f, 1.0f, 0.7f}};
             vkCmdPushConstants(command, pipelineLayout,
                 VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                 0, sizeof(push), &push);
@@ -1237,8 +1244,10 @@ bool VrVulkanControllerModels::create(
 }
 
 void VrVulkanControllerModels::update(XrTime displayTime, bool modelListChanged,
-    const std::array<XrPosef, 2> &aimPoses, const std::array<bool, 2> &aimTracked) {
-    if (impl_ && available_) impl_->update(displayTime, modelListChanged, aimPoses, aimTracked);
+    const std::array<XrPosef, 2> &aimPoses, const std::array<bool, 2> &aimTracked,
+    const std::array<float, 2> &rayDistances) {
+    if (impl_ && available_)
+        impl_->update(displayTime, modelListChanged, aimPoses, aimTracked, rayDistances);
 }
 
 bool VrVulkanControllerModels::record(

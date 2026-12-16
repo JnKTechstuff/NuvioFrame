@@ -69,6 +69,8 @@ JavaVM *gVm = nullptr;
 constexpr double kMaxVolumePercent = 200.0;
 constexpr uint64_t kOverlayReplyTag = 0x6f766c79;  // 'ovly': overlay-add reply_userdata (high 32 bits)
 constexpr int kDirtyReportedSnapSkipTicks = 90;
+constexpr int kVrUiWidth = 1280;
+constexpr int kVrUiHeight = 720;
 #if defined(__aarch64__)
 constexpr char kOpenXrVulkanEnable2ExtensionName[] = "XR_KHR_vulkan_enable2";
 #endif
@@ -84,6 +86,8 @@ struct Player {
     bool steamVrLogsCollected = false;
     std::atomic<int> vrOverlayWidth{0};
     std::atomic<int> vrOverlayHeight{0};
+    std::atomic<bool> vrPanelActive{false};
+    std::atomic<bool> vrUiFrameSent{false};
 #endif
     std::thread eventThread;
     std::atomic<bool> running{false};
@@ -302,7 +306,8 @@ gboolean vrPointerTrampoline(gpointer data) {
     std::snprintf(script, sizeof(script),
                   "(function(){if(!window.playerVrPointer)return 'handler-missing';"
                   "return window.playerVrPointer(%.6f,%.6f,%s);})()",
-                  std::clamp(call->x, 0.0, 1.0), std::clamp(call->y, 0.0, 1.0),
+                  call->x < 0.0 || call->y < 0.0 ? -1.0 : std::clamp(call->x, 0.0, 1.0),
+                  call->x < 0.0 || call->y < 0.0 ? -1.0 : std::clamp(call->y, 0.0, 1.0),
                   call->click ? "true" : "false");
     if (call->click) {
         webkit_web_view_evaluate_javascript(call->player->webview, script, -1, nullptr,
@@ -731,11 +736,14 @@ void onPlayerMessage(WebKitUserContentManager *, WebKitJavascriptResult *js, gpo
                 player->ended.store(false);
             }
             mpvSetFlag(player->mpv, "pause", !shouldPlay);
-        } else if (strcmp(type, "vrPointerTarget") == 0) {
+        } else if (strcmp(type, "vrPointerTarget") == 0 ||
+                   strcmp(type, "vrPointerHover") == 0) {
             const char *target = value < 0 ? "missing" : value == 1 ? "button" :
                                  value == 2 ? "range" : value == 3 ? "custom-control" : "other";
             appendHardwareDiagnosticLine("info", "nuvio-vr",
-                "event=UI_POINTER_DOM_TARGET target=" + std::string(target) +
+                std::string("event=") +
+                (strcmp(type, "vrPointerHover") == 0 ? "UI_POINTER_HOVER_TARGET" : "UI_POINTER_DOM_TARGET") +
+                " target=" + std::string(target) +
                 " value=" + std::to_string(value));
         } else if (strncmp(type, "keyboard", 8) == 0) {
             // Keyboard shortcuts (page keydown, real X focus): the page renders
@@ -932,7 +940,13 @@ void presentOverlaySurface(Player *player, cairo_surface_t *surf) {
 #endif
     cairo_surface_flush(surf);
     cairo_surface_t *cur = player->snapSurf;
-    if (cur && player->overlayPushed &&
+    bool vrPanel = false;
+    bool vrUiFrameSent = false;
+#if defined(__aarch64__)
+    vrPanel = player->vrPanelActive.load(std::memory_order_relaxed);
+    vrUiFrameSent = player->vrUiFrameSent.load(std::memory_order_relaxed);
+#endif
+    if (cur && (vrPanel ? vrUiFrameSent : player->overlayPushed) &&
         cairo_image_surface_get_width(cur) == width &&
         cairo_image_surface_get_height(cur) == height &&
         cairo_image_surface_get_stride(cur) == cairo_image_surface_get_stride(surf) &&
@@ -949,6 +963,53 @@ void presentOverlaySurface(Player *player, cairo_surface_t *surf) {
     }
     player->snapStill = 0;
     player->snapSkip = 0;
+#if defined(__aarch64__)
+    if (vrPanel) {
+        if (player->overlayPushed) {
+            const char *remove[] = {"overlay-remove", "0", nullptr};
+            mpv_command(player->mpv, remove);
+            player->overlayPushed = false;
+            releaseSnapshots(player);
+        }
+        cairo_surface_t *frame = surf;
+        if (width != kVrUiWidth || height != kVrUiHeight) {
+            frame = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kVrUiWidth, kVrUiHeight);
+            if (cairo_surface_status(frame) != CAIRO_STATUS_SUCCESS) {
+                cairo_surface_destroy(frame);
+                cairo_surface_destroy(surf);
+                return;
+            }
+            cairo_t *cr = cairo_create(frame);
+            cairo_scale(cr, static_cast<double>(kVrUiWidth) / width,
+                            static_cast<double>(kVrUiHeight) / height);
+            cairo_set_source_surface(cr, surf, 0, 0);
+            cairo_paint(cr);
+            cairo_destroy(cr);
+        }
+        cairo_surface_flush(frame);
+        bool sent = false;
+        {
+            std::lock_guard<std::mutex> lock(player->vrMutex);
+            if (player->vrRenderer)
+                sent = player->vrRenderer->setUiFrame(
+                    cairo_image_surface_get_data(frame), kVrUiWidth, kVrUiHeight,
+                    cairo_image_surface_get_stride(frame));
+        }
+        if (frame != surf) cairo_surface_destroy(frame);
+        if (!sent) {
+            cairo_surface_destroy(surf);
+            return;
+        }
+        if (!player->vrUiFrameSent.exchange(true))
+            appendHardwareDiagnosticLine("info", "nuvio-vr",
+                "event=VULKAN_UI_FIRST_SNAPSHOT source=" + std::to_string(width) +
+                "x" + std::to_string(height));
+        if (player->snapSurfPrev) cairo_surface_destroy(player->snapSurfPrev);
+        player->snapSurfPrev = player->snapSurf;
+        player->snapSurf = surf;
+        return;
+    }
+#endif
     if (overlayBusy(player)) {
         if (g_get_monotonic_time() - player->overlayAsyncAt < 500000) {
             // The previous add is still queued in mpv: drop this frame. The next
@@ -998,6 +1059,9 @@ void compositeOverlay(Player *player) {
     // 8 Hz check for pause/loading and host resize; visible controls retain
     // the 30 Hz snapshot cadence. Avoid delaying removal of a pushed overlay.
     const bool overlayRequested = player->overlayActive || player->fadeTicks > 0 ||
+#if defined(__aarch64__)
+                                  player->vrPanelActive.load(std::memory_order_relaxed) ||
+#endif
                                   player->toastTicks > 0 || player->skipPromptShown ||
                                   player->nextEpisodeShown || player->openingShown;
     if (!overlayRequested && !player->overlayPushed) {
@@ -1021,6 +1085,9 @@ void compositeOverlay(Player *player) {
     // next-episode card: page elements shown over playing video with the chrome
     // hidden (always visible on macOS/Windows, whose webviews are real layers).
     bool active = loading || paused || player->overlayActive || player->fadeTicks > 0 ||
+#if defined(__aarch64__)
+                  player->vrPanelActive.load(std::memory_order_relaxed) ||
+#endif
                   player->toastTicks > 0 || player->skipPromptShown ||
                   player->nextEpisodeShown || player->openingShown;
     // Track the host (video) size BEFORE the activity gate: on resize/fullscreen
@@ -3690,6 +3757,8 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
     };
     if (mode == 0) {
         if (!p->vrRenderer) return JNI_TRUE;
+        p->vrPanelActive.store(false);
+        p->vrUiFrameSent.store(false);
         // Switch the VO while libmpv's render context is still alive. The
         // renderer is stopped immediately afterward, before playback refresh.
         const int gpuResult = mpv_set_property_string(p->mpv, "options/vo", "gpu");
@@ -3775,6 +3844,9 @@ JNIEXPORT jboolean JNICALL NP(setVrPlayback)(JNIEnv *, jobject, jlong handle, ji
             return JNI_FALSE;
         }
         p->vrRenderer = std::move(renderer);
+        p->vrPanelActive.store(true);
+        p->vrUiFrameSent.store(false);
+        if (gGtkReady.load()) g_main_context_invoke(nullptr, refreshVrOverlayGeometry, p);
         appendHardwareDiagnosticLine("info", "nuvio-vr",
             "event=ACTIVATE_COMPLETE mode=" + std::to_string(mode));
         return JNI_TRUE;
