@@ -20,3 +20,7 @@
 The user asked to pause the task once a build starts because builds can take many minutes. Complete implementation review, trigger the build, and stop active polling. Resume when the user supplies a result or requests follow-up.
 
 Do not start a build while VR implementation changes remain unresolved or unreviewed. Do not claim device functionality from CI alone.
+
+## Native crash capture
+
+The Flatpak launcher writes HotSpot fatal error reports to `$XDG_CACHE_HOME/nuvio/crashes/hs_err_pid<PID>.log` and enables OS core dumps. On Steam Frame, check `~/.var/app/com.nuvio.media.desktop/cache/nuvio/crashes/` after a native crash. The host can retrieve a matching core with `coredumpctl list --reverse -n 10` followed by `coredumpctl dump <PID> --output="$HOME/Downloads/nuvio-vr.core"`. Core dumps can contain playback URLs and credentials; use the fatal error report first and share a raw core only when needed.
