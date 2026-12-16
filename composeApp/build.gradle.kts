@@ -849,7 +849,7 @@ val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
         ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$mpvVulkanTargetSrc' -o '$mpvVulkanTargetObj'\n" else ""}
         ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag $linuxVrProjectionShaderIncludeFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vrVulkanProjectionSrc' -o '$vrVulkanProjectionObj'\n" else ""}
         ${if (linuxVrBridgeEnabled) "${'$'}native_compiler -std=c++17 -fPIC -O2 -I'$jni' -I'$jni/linux' $linuxMpvHeadersFlag ${'$'}pkg_cflags $linuxPlayerBridgeCpuFlags -c '$vrVulkanSourceImageSrc' -o '$vrVulkanSourceImageObj'\n" else ""}
-        c++ -shared '$bridgeObj' ${if (linuxVrBridgeEnabled) "'$vulkanContextObj' '$vulkanSwapchainObj' '$vulkanSessionObj' '$vulkanRendererObj' '$controllerModelsObj' '$mpvVulkanTargetObj' '$vrVulkanProjectionObj' '$vrVulkanSourceImageObj'" else ""} -o '$out' ${'$'}pkg_libs -lpthread
+        c++ -shared '$bridgeObj' ${if (linuxVrBridgeEnabled) "'$vulkanContextObj' '$vulkanSwapchainObj' '$vulkanSessionObj' '$vulkanRendererObj' '$controllerModelsObj' '$mpvVulkanTargetObj' '$vrVulkanProjectionObj' '$vrVulkanSourceImageObj' -Wl,-z,defs -Wl,-Bsymbolic-functions" else ""} -o '$out' ${'$'}pkg_libs -lpthread
         """.trimIndent(),
     )
 }
