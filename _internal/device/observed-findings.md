@@ -59,6 +59,7 @@ These notes summarize user-supplied headset logs and reports. They are observati
 ## Current user-reported issues to validate
 
 - Build `0.01.29` reached the first OpenXR frame, then libplacebo aborted at `pl_tex_clear_ex` because the app-owned Vulkan source image lacked `VK_IMAGE_USAGE_TRANSFER_DST_BIT`. Controller model enumeration initially returned `XR_ERROR_SESSION_NOT_RUNNING`, then completed with zero models after session start. The next build adds the required image usage and logs source image flags; headset playback and controller rendering remain unverified.
+- Build `0.01.30` displayed video in opaque VR mode with hardware decoding and zero observed decoder drops. The app exited after SteamVR switched the session to `FOCUSED` and sent a controller-models-changed event; the app log contains no crash backtrace. Model loading and input are still unverified.
 
 1. VR UI interaction is unreliable or absent.
 2. The custom controller visual should be replaced by the runtime's Steam Frame model when extension support permits.

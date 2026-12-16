@@ -1083,12 +1083,15 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
     if (!session_->running()) return true;
     OpenXrVulkanSession::Frame frame;
     if (!session_->beginFrame(&frame, &lastFrameError_)) return false;
+    const bool modelsChanged = session_->consumeRenderModelsChanged();
+    if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=actions");
     if (!updateActions(frame.predictedDisplayTime, config)) {
         session_->endFrame(frame, {}, nullptr);
         return false;
     }
-    controllerModels_.update(frame.predictedDisplayTime,
-                             session_->consumeRenderModelsChanged());
+    if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=models");
+    controllerModels_.update(frame.predictedDisplayTime, modelsChanged);
+    if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=complete");
     if (!frame.shouldRender) return session_->endFrame(frame, {}, &lastFrameError_);
     bool mpvRendered = false;
     if (!updateSourceImage(&mpvRendered)) {

@@ -785,6 +785,7 @@ bool VrVulkanControllerModels::Impl::compileMeshes(Model &model, std::string *er
 bool VrVulkanControllerModels::Impl::createModelAsset(
     XrRenderModelIdEXT id, Model *out, std::string *error) {
     if (!out) return false;
+    log("event=VULKAN_CONTROLLER_ASSET stage=create-model id=" + std::to_string(id));
     Model &model = *out;
     model.id = id;
     XrRenderModelCreateInfoEXT modelInfo{XR_TYPE_RENDER_MODEL_CREATE_INFO_EXT};
@@ -800,6 +801,7 @@ bool VrVulkanControllerModels::Impl::createModelAsset(
     spaceInfo.renderModel = model.handle;
     result = createModelSpace(session, &spaceInfo, &model.space);
     if (XR_FAILED(result)) return fail(error, "xrCreateRenderModelSpaceEXT: " + xrError(instance, result));
+    log("event=VULKAN_CONTROLLER_ASSET stage=properties id=" + std::to_string(id));
     XrInteractionRenderModelTopLevelUserPathGetInfoEXT pathInfo{
         XR_TYPE_INTERACTION_RENDER_MODEL_TOP_LEVEL_USER_PATH_GET_INFO_EXT};
     pathInfo.topLevelUserPathCount = static_cast<uint32_t>(userPaths.size());
@@ -810,6 +812,9 @@ bool VrVulkanControllerModels::Impl::createModelAsset(
     XrRenderModelPropertiesEXT properties{XR_TYPE_RENDER_MODEL_PROPERTIES_EXT};
     result = getModelProperties(model.handle, &propertiesInfo, &properties);
     if (XR_FAILED(result)) return fail(error, "xrGetRenderModelPropertiesEXT: " + xrError(instance, result));
+    if (properties.animatableNodeCount > 4096)
+        return fail(error, "SteamVR controller has too many animated nodes");
+    log("event=VULKAN_CONTROLLER_ASSET stage=download id=" + std::to_string(id));
     XrRenderModelAssetCreateInfoEXT assetInfo{XR_TYPE_RENDER_MODEL_ASSET_CREATE_INFO_EXT};
     assetInfo.cacheId = properties.cacheId;
     XrRenderModelAssetEXT assetHandle = XR_NULL_HANDLE;
@@ -819,6 +824,10 @@ bool VrVulkanControllerModels::Impl::createModelAsset(
     XrRenderModelAssetDataEXT data{XR_TYPE_RENDER_MODEL_ASSET_DATA_EXT};
     result = getAssetData(assetHandle, &dataInfo, &data);
     if ((XR_SUCCEEDED(result) || result == XR_ERROR_SIZE_INSUFFICIENT) && data.bufferCountOutput) {
+        if (data.bufferCountOutput > 64u * 1024u * 1024u) {
+            destroyAsset(assetHandle);
+            return fail(error, "SteamVR controller GLB exceeds 64 MiB");
+        }
         model.asset.resize(data.bufferCountOutput);
         data.bufferCapacityInput = static_cast<uint32_t>(model.asset.size());
         data.buffer = model.asset.data();
@@ -843,10 +852,13 @@ bool VrVulkanControllerModels::Impl::createModelAsset(
     }
     destroyAsset(assetHandle);
     if (XR_FAILED(result)) return fail(error, "read SteamVR controller GLB asset: " + xrError(instance, result));
+    log("event=VULKAN_CONTROLLER_ASSET stage=parse id=" + std::to_string(id) +
+        " bytes=" + std::to_string(model.asset.size()));
     cgltf_options options{};
     if (model.asset.empty() || cgltf_parse(&options, model.asset.data(), model.asset.size(), &model.gltf) != cgltf_result_success ||
         cgltf_load_buffers(&options, model.gltf, nullptr) != cgltf_result_success)
         return fail(error, "parse SteamVR controller GLB asset");
+    log("event=VULKAN_CONTROLLER_ASSET stage=meshes id=" + std::to_string(id));
     if (!compileMeshes(model, error)) return fail(error, "SteamVR controller GLB has no supported triangle meshes");
     log("event=VULKAN_RUNTIME_CONTROLLER_MODEL_READY id=" + std::to_string(id) +
         " primitives=" + std::to_string(model.meshes.size()) +
@@ -883,6 +895,7 @@ void VrVulkanControllerModels::Impl::destroyRuntimeModel(Model &model) {
 
 void VrVulkanControllerModels::Impl::enumerateModels() {
     if (!enumerateIds) return;
+    log("event=VULKAN_CONTROLLER_ENUM stage=query");
     XrInteractionRenderModelIdsEnumerateInfoEXT enumerateInfo{
         XR_TYPE_INTERACTION_RENDER_MODEL_IDS_ENUMERATE_INFO_EXT};
     uint32_t count = 0;
@@ -891,6 +904,12 @@ void VrVulkanControllerModels::Impl::enumerateModels() {
         log("event=VULKAN_CONTROLLER_MODEL_ENUMERATION_FAILED reason=" + xrError(instance, result));
         return;
     }
+    if (count > 64) {
+        log("event=VULKAN_CONTROLLER_MODEL_ENUMERATION_FAILED reason=too-many-models count=" +
+            std::to_string(count));
+        return;
+    }
+    log("event=VULKAN_CONTROLLER_ENUM stage=list count=" + std::to_string(count));
     std::vector<XrRenderModelIdEXT> ids(count);
     if (count) {
         result = enumerateIds(session, &enumerateInfo, count, &count, ids.data());
@@ -911,6 +930,7 @@ void VrVulkanControllerModels::Impl::enumerateModels() {
             continue;
         Model model;
         std::string error;
+        log("event=VULKAN_CONTROLLER_ENUM stage=load id=" + std::to_string(id));
         if (createModelAsset(id, &model, &error)) models.push_back(std::move(model));
         else {
             destroyRuntimeModel(model);
@@ -1125,8 +1145,7 @@ bool VrVulkanControllerModels::create(
     for (size_t i = 0; i < impl->userPaths.size(); ++i)
         xrStringToPath(instance, paths[i], &impl->userPaths[i]);
     impl_ = std::move(impl);
-    impl_->log("event=VULKAN_CONTROLLER_INIT stage=enumeration");
-    impl_->enumerateModels();
+    impl_->log("event=VULKAN_CONTROLLER_INIT stage=await-session");
     impl_->log("event=VULKAN_CONTROLLER_INIT stage=complete");
     available_ = true;
     return true;
