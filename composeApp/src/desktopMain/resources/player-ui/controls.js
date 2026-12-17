@@ -2431,6 +2431,7 @@ const renderVrModal = () => {
     ["vrRotationLabel", state.vrRotationLabel || "Rotation"],
   ];
   fields.forEach(([id, value]) => { const el = document.getElementById(id); if (el) el.textContent = value; });
+  if (root.classList.contains("vr-panel-mode")) setTextContent(document.getElementById("vrPositionTitle"), "View options");
   vrDistanceInput.value = String(state.vrDistanceMeters ?? 3);
   vrWidthInput.value = String(state.vrWidthMeters ?? 3);
   vrHeightInput.value = String(state.vrVerticalOffsetMeters ?? 0);

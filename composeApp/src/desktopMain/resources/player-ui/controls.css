@@ -2352,8 +2352,28 @@ button:disabled {
 
 .player.vr-panel-mode .vr-position-panel {
   width: min(88%, 700px);
-  padding: 28px;
+  padding: 20px;
+  border-radius: 22px;
+  background: #171b23;
+  box-shadow: none;
 }
+
+.player.vr-panel-mode .vr-position-panel h2 { margin: 0 0 10px; font-size: 26px; }
+.vr-view-section { display: none; }
+.player.vr-panel-mode .vr-view-section {
+  display: block;
+  margin-top: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #262c37;
+  color: #b9c4d5;
+  font-size: 16px;
+  font-weight: 650;
+}
+.player.vr-panel-mode .vr-position-panel label { margin: 8px 0; gap: 3px 12px; font-size: 18px; }
+.player.vr-panel-mode .vr-position-panel input { min-height: 28px; }
+.player.vr-panel-mode .vr-position-actions { margin-top: 10px; }
+.player.vr-panel-mode .vr-position-actions button { min-height: 40px; }
 
 .player.vr-panel-mode #vrDoneButton {
   display: none;
