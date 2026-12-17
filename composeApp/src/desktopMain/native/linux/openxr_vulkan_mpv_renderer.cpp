@@ -401,6 +401,10 @@ private:
         {-0.75f, kUiPanelCenterY, -kUiPanelDistance, 1.7f},
         { 0.95f, -0.20f, -kUiPanelDistance, 1.0f}}};
     std::array<UiDrag, 2> uiDrags_{};
+    std::array<UiDrag, 2> screenDrags_{};
+    VrPlaybackConfig screenPlacement_{};
+    VrPlaybackConfig screenInput_{};
+    bool screenPlacementValid_ = false;
     bool uiUploadAcquired_ = false;
     uint64_t uiUploadedGeneration_ = 0;
     std::mutex uiFrameMutex_;
@@ -876,6 +880,8 @@ void OpenXrVulkanMpvRenderer::Impl::destroyUiResources() {
     uiAnchorOrigin_ = {};
     uiYaw_ = 0.0f;
     uiDrags_ = {};
+    screenDrags_ = {};
+    screenPlacementValid_ = false;
     uiUploadedGeneration_ = 0;
 }
 
@@ -1246,7 +1252,8 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
         controllerGripDown_[hand] = gripDown;
         pressed[hand] = down && !controllerClickDown_[hand] && !gripDown;
         controllerClickDown_[hand] = down;
-        if (!gripDown && uiDrags_[hand].mode != UiDragMode::Idle) {
+        if (!gripDown && !down) screenDrags_[hand] = {};
+        if (!gripDown && !down && uiDrags_[hand].mode != UiDragMode::Idle) {
             const auto &panel = uiPanelPlacement_[uiDrags_[hand].panel];
             log("event=VULKAN_UI_PANEL_DRAG_END panel=" +
                 std::to_string(uiDrags_[hand].panel) + " width=" +
@@ -1286,6 +1293,38 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
                                    cUi * (location.pose.position.z - uiAnchorOrigin_.z);
         const float localDirectionX = cUi * direction.x - sUi * direction.z;
         const float localDirectionZ = sUi * direction.x + cUi * direction.z;
+        auto &screenDrag = screenDrags_[hand];
+        if (screenDrag.mode != UiDragMode::Idle) {
+            const auto &start = screenDrag.start;
+            const float yaw = std::atan2(-start.x, -start.z);
+            const float c = std::cos(yaw), s = std::sin(yaw);
+            const float ox = location.pose.position.x - start.x;
+            const float oz = location.pose.position.z - start.z;
+            const float dz = s * direction.x + c * direction.z;
+            if (std::abs(dz) > 0.001f) {
+                const float t = -(s * ox + c * oz) / dz;
+                if (t > 0.0f) {
+                    const float x = location.pose.position.x + t * direction.x;
+                    const float y = location.pose.position.y + t * direction.y;
+                    const float z = location.pose.position.z + t * direction.z;
+                    if (screenDrag.mode == UiDragMode::Move) {
+                        const float nx = x - screenDrag.offsetX;
+                        const float nz = z - screenDrag.controllerZ;
+                        screenPlacement_.distanceMeters = std::clamp(std::hypot(nx, nz), 0.5f, 12.0f);
+                        screenPlacement_.yawRadians = std::atan2(-nx, -nz);
+                        screenPlacement_.verticalOffsetMeters = std::clamp(y - screenDrag.offsetY, -2.0f, 2.0f);
+                    } else {
+                        const float dx = x - start.x, dy = y - start.y, zz = z - start.z;
+                        const float radius = std::hypot(c * dx - s * zz, dy);
+                        const float initial = std::hypot(screenDrag.hitX, screenDrag.hitY);
+                        if (initial > 0.01f)
+                            screenPlacement_.widthMeters = std::clamp(start.width * radius / initial, 0.5f, 8.0f);
+                    }
+                    uiRayDistances_[hand] = std::max(0.02f, t - 0.01f);
+                }
+            }
+            continue;
+        }
         auto &drag = uiDrags_[hand];
         if (drag.mode != UiDragMode::Idle) {
             if (localDirectionZ < -0.001f) {
@@ -1347,14 +1386,15 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
             }
             if (bestPanel < uiLayers_.size()) {
                 cursorHit[hand] = uiHit[hand] = true;
-                uiRayDistances_[hand] = bestDistance;
+                uiRayDistances_[hand] = std::max(0.02f, bestDistance - 0.01f);
                 cursorX[hand] = (static_cast<float>(bestPanel) + bestU) * 0.5f;
                 cursorY[hand] = bestPanel == 0 ?
                     (kPlaybackCropY + bestV * kPlaybackCropHeight) / kUiHeight :
                     (kViewCropY + bestV * kViewCropHeight) / kUiHeight;
-                if (gripPressed) {
-                    const bool corner = (bestU < 0.12f || bestU > 0.88f) &&
-                                        (bestV < 0.18f || bestV > 0.82f);
+                const bool corner = (bestU < 0.12f || bestU > 0.88f) &&
+                                    (bestV < 0.18f || bestV > 0.82f);
+                const bool rail = bestV < 0.10f;
+                if (gripPressed || (pressed[hand] && (corner || rail))) {
                     drag.mode = corner ? UiDragMode::Resize : UiDragMode::Move;
                     drag.panel = bestPanel;
                     drag.start = uiPanelPlacement_[bestPanel];
@@ -1390,6 +1430,24 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
                 const float x = ox + distance * dx, y = oy + distance * dy;
                 if (distance > 0.0f && std::abs(x) <= config.widthMeters * 0.5f &&
                     std::abs(y) <= panelHeight * 0.5f) {
+                    uiRayDistances_[hand] = std::max(0.02f, distance - 0.01f);
+                    const bool corner = std::abs(x) > config.widthMeters * 0.42f &&
+                                        std::abs(y) > panelHeight * 0.36f;
+                    const bool rail = y > panelHeight * 0.40f;
+                    if (gripPressed || (pressed[hand] && (corner || rail))) {
+                        auto &d = screenDrags_[hand];
+                        d.mode = corner ? UiDragMode::Resize : UiDragMode::Move;
+                        d.start = {center.x, center.y, center.z, config.widthMeters};
+                        const float hx = location.pose.position.x + distance * direction.x;
+                        const float hy = location.pose.position.y + distance * direction.y;
+                        const float hz = location.pose.position.z + distance * direction.z;
+                        d.offsetX = hx - center.x; d.offsetY = hy - center.y;
+                        d.controllerZ = hz - center.z;
+                        d.hitX = x; d.hitY = y;
+                        log(std::string("event=VULKAN_SCREEN_DRAG_START mode=") +
+                            (corner ? "resize" : "move"));
+                        continue;
+                    }
                     cursorHit[hand] = true;
                     cursorX[hand] = 0.5f + x / config.widthMeters;
                     cursorY[hand] = 0.5f - y / panelHeight;
@@ -1448,7 +1506,7 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
     }
     for (size_t hand = 0; hand < pressed.size(); ++hand) {
         if (!pressed[hand]) continue;
-        if (uiDrags_[hand].mode != UiDragMode::Idle) continue;
+        if (uiDrags_[hand].mode != UiDragMode::Idle || screenDrags_[hand].mode != UiDragMode::Idle) continue;
         if (uiHit[hand] && pointer_) pointer_(cursorX[hand], cursorY[hand], true);
         else if (hand == 1) {
             // The XR render thread must never wait for the mpv core, which
@@ -1462,7 +1520,20 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
     return true;
 }
 
-bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config) {
+bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &input) {
+    if (!screenPlacementValid_ || input.distanceMeters != screenInput_.distanceMeters ||
+        input.widthMeters != screenInput_.widthMeters ||
+        input.verticalOffsetMeters != screenInput_.verticalOffsetMeters ||
+        input.yawRadians != screenInput_.yawRadians) {
+        screenPlacement_ = input;
+        screenInput_ = input;
+        screenPlacementValid_ = true;
+    }
+    VrPlaybackConfig config = input;
+    config.distanceMeters = screenPlacement_.distanceMeters;
+    config.widthMeters = screenPlacement_.widthMeters;
+    config.verticalOffsetMeters = screenPlacement_.verticalOffsetMeters;
+    config.yawRadians = screenPlacement_.yawRadians;
     bool exitRequested = false;
     if (!session_->pollEvents(&exitRequested, &lastFrameError_)) return false;
     if (exitRequested) {
@@ -1478,6 +1549,10 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
         session_->endFrame(frame, {}, nullptr);
         return false;
     }
+    config.distanceMeters = screenPlacement_.distanceMeters;
+    config.widthMeters = screenPlacement_.widthMeters;
+    config.verticalOffsetMeters = screenPlacement_.verticalOffsetMeters;
+    config.yawRadians = screenPlacement_.yawRadians;
     if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=models");
     controllerModels_.update(frame.predictedDisplayTime, modelsChanged,
                              aimPoses_, controllerTracked_, uiRayDistances_, controllerClickDown_);

@@ -2351,9 +2351,23 @@ button:disabled {
 .player.vr-panel-mode .vr-playback-bar {
   grid-template-columns: 1fr 1.5fr 1fr 1fr 1fr;
   align-items: center;
-  padding: 12px 18px;
+  min-height: 23%;
+  padding: 22px 18px 12px;
   gap: 6px 10px;
 }
+.player.vr-panel-mode .vr-playback-bar::before,
+.player.vr-panel-mode .vr-position-panel::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: 42%;
+  width: 16%;
+  height: 3px;
+  border-radius: 4px;
+  background: #657185;
+  pointer-events: none;
+}
+.player.vr-panel-mode .vr-position-panel { position: relative; }
 .player.vr-panel-mode .vr-playback-bar button,
 .player.vr-panel-mode #vrExit {
   min-height: 36px;
