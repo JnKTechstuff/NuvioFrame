@@ -1155,7 +1155,7 @@ bool VrVulkanControllerModels::Impl::record(
             struct Push { Mat4 mvp; std::array<float, 4> color; } push{
                 multiply(vp, multiply(poseMatrix(aimPoses[hand]), rayScale)),
                 rayPressed[hand] ? std::array<float, 4>{1.0f, 1.0f, 1.0f, 0.95f} :
-                    std::array<float, 4>{0.72f, 0.88f, 1.0f, 0.7f}};
+                    std::array<float, 4>{0.45f, 0.74f, 1.0f, 1.0f}};
             vkCmdPushConstants(command, pipelineLayout,
                 VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                 0, sizeof(push), &push);

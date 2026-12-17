@@ -2227,9 +2227,8 @@ button:disabled {
    separate world-space quad, so screen placement never moves either panel. */
 .player.vr-panel-mode .content {
   width: 50%;
-  border: 1px solid rgba(180, 206, 244, .22);
-  border-radius: 24px;
-  background: rgba(12, 17, 27, .96);
+  border: 0;
+  background: transparent;
 }
 
 .vr-playback-bar,
@@ -2244,27 +2243,73 @@ button:disabled {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: calc(100% - 90px);
+  width: 96%;
+  padding: 16px 22px;
+  box-sizing: border-box;
+  border-radius: 24px;
+  background: #171b23;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.5fr) minmax(0, 1fr);
-  gap: 10px;
+  gap: 8px 12px;
   transform: translate(-50%, -50%);
+}
+
+.vr-bar-title, .vr-seek-row { display: none; }
+.player.vr-panel-mode .vr-bar-title {
+  display: block;
+  grid-column: 1 / -1;
+  color: #f1f4fa;
+  font-size: 22px;
+  font-weight: 650;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.player.vr-panel-mode .vr-seek-row {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 12px;
+  color: #b9c4d5;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.player.vr-panel-mode #vrSeek {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.player.vr-panel-mode #vrSeek::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 8px;
+  background: linear-gradient(to right, #9abfff var(--progress, 0%), #343c49 var(--progress, 0%));
+}
+.player.vr-panel-mode #vrSeek::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #c5d9ff;
 }
 
 .player.vr-panel-mode .vr-playback-bar button,
 .player.vr-panel-mode .vr-volume-control {
-  min-height: 105px;
+  min-height: 52px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  border-radius: 18px;
-  border: 1px solid rgba(190, 216, 255, .24);
-  background: rgba(63, 81, 112, .46);
+  gap: 4px;
+  padding: 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(190, 216, 255, .12);
+  background: #262c37;
   color: #f4f8ff;
-  font-size: 19px;
+  font-size: 15px;
   font-weight: 650;
   text-align: center;
 }
@@ -2298,15 +2343,56 @@ button:disabled {
 
 .player.vr-panel-mode #vrExit {
   grid-column: auto;
-  min-height: 105px;
+  min-height: 52px;
   flex-direction: column;
 }
+
+/* Compact transport keys in a single row beneath the full-width timeline. */
+.player.vr-panel-mode .vr-playback-bar {
+  grid-template-columns: 1fr 1.5fr 1fr 1fr 1fr;
+  align-items: center;
+  padding: 12px 18px;
+  gap: 6px 10px;
+}
+.player.vr-panel-mode .vr-playback-bar button,
+.player.vr-panel-mode #vrExit {
+  min-height: 36px;
+  width: 36px;
+  justify-self: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #303742;
+}
+.player.vr-panel-mode .vr-playback-bar button span,
+.player.vr-panel-mode .vr-volume-control span { display: none; }
+.player.vr-panel-mode .vr-playback-bar svg { width: 19px; height: 19px; }
+.player.vr-panel-mode #vrPlayPause {
+  grid-column: 3;
+  grid-row: 3;
+  width: 44px;
+  min-height: 44px;
+  background: #398cdb;
+  color: white;
+}
+.player.vr-panel-mode #vrNextEpisode { grid-column: 4; grid-row: 3; }
+.player.vr-panel-mode #vrSources { grid-column: 1; grid-row: 3; }
+.player.vr-panel-mode #vrExit { grid-column: 5; grid-row: 3; }
+.player.vr-panel-mode .vr-volume-control {
+  grid-column: 2;
+  grid-row: 3;
+  min-height: 36px;
+  flex-direction: row;
+  padding: 4px 8px;
+  border-radius: 18px;
+}
+.player.vr-panel-mode .vr-volume-control input { width: 60%; height: 20px; }
 
 .player.vr-panel-mode .vr-panel-move-handle,
 .player.vr-panel-mode .vr-panel-resize-handle {
   position: absolute;
   z-index: 70;
-  display: flex;
+  display: none;
   align-items: center;
   justify-content: center;
   color: #b9d8ff;
@@ -2347,7 +2433,7 @@ button:disabled {
   height: 100%;
   opacity: 1;
   pointer-events: auto;
-  background: rgba(12, 17, 27, .96);
+  background: transparent;
 }
 
 .player.vr-panel-mode .vr-position-panel {

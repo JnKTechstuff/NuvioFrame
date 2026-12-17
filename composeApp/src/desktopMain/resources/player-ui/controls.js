@@ -897,6 +897,12 @@ const setProgress = (positionMs, durationMs, bufferedPositionMs) => {
   const percent = durationMs > 0 ? Math.max(0, Math.min(100, positionMs / durationMs * 100)) : 0;
   const bufferPercent = bufferedPositionMs > 0 ?
     Math.max(0, Math.min(100, bufferedPositionMs / durationMs * 100)) : 0;
+  const vrSeek = document.getElementById("vrSeek");
+  setTextContent(document.getElementById("vrBarTitle"), state.title || "");
+  vrSeek.value = Math.round(percent * 10);
+  vrSeek.style.setProperty("--progress", `${percent}%`);
+  setTextContent(document.getElementById("vrPosition"), formatTime(positionMs));
+  setTextContent(document.getElementById("vrDuration"), formatTime(durationMs));
   seek.value = Math.round(percent * 10);
   seek.style.setProperty("--progress", `${percent}%`);
   seek.style.setProperty("--bufferProgress", `${bufferPercent}%`);
@@ -912,6 +918,15 @@ const setProgress = (positionMs, durationMs, bufferedPositionMs) => {
     }
   }
 };
+
+const vrSeek = document.getElementById("vrSeek");
+const seekFromVr = (finish) => {
+  seek.value = vrSeek.value;
+  seek.dispatchEvent(new Event("input", { bubbles: true }));
+  if (finish) seek.dispatchEvent(new Event("change", { bubbles: true }));
+};
+vrSeek.addEventListener("input", () => seekFromVr(false));
+vrSeek.addEventListener("change", () => seekFromVr(true));
 
 const setText = (element, text) => {
   setTextContent(element, text || "");
@@ -4818,7 +4833,9 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
     const min = Number(range.min) || 0;
     const max = Number(range.max) || 100;
     range.value = String(min + (max - min) * Math.max(0, Math.min(1, (x - rect.left) / rect.width)));
-    if (range === volumeSlider || range === vrVolumeSlider) {
+    if (range === vrSeek) {
+      seekFromVr(true);
+    } else if (range === volumeSlider || range === vrVolumeSlider) {
       const nextLevel = Math.max(0, Math.min(maxVolumeLevel, Number(range.value) / 100));
       state.volumeLevel = nextLevel;
       if (nextLevel > 0) preMuteVolumeLevel = nextLevel;

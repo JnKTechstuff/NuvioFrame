@@ -188,6 +188,8 @@
     <div class="content">
       <div class="vr-panel-move-handle" aria-hidden="true">Playback · grip to move</div>
       <div class="vr-playback-bar" id="vrPlaybackBar">
+        <div class="vr-bar-title" id="vrBarTitle"></div>
+        <div class="vr-seek-row"><span id="vrPosition">00:00</span><input id="vrSeek" type="range" min="0" max="1000" value="0" aria-label="Seek"><span id="vrDuration">00:00</span></div>
         <button id="vrPlayPause" data-command="toggle" type="button" aria-label="Play"><svg><use id="vrPlayPauseIcon" href="#icon-play"></use></svg><span id="vrPlayPauseLabel">Play</span></button>
         <button id="vrNextEpisode" data-command="playNextEpisode" type="button" aria-label="Next episode"><svg><use href="#icon-skip-next"></use></svg><span>Next</span></button>
         <button id="vrSources" data-command="sources" type="button" aria-label="Choose source"><svg><use href="#icon-source"></use></svg><span>Sources</span></button>

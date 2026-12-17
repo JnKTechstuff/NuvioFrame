@@ -75,6 +75,10 @@ constexpr float kUiPanelMeters = 1.05f;
 constexpr float kUiPanelCenterX = 0.58f;
 constexpr float kUiPanelCenterY = -0.55f;
 constexpr float kUiPanelDistance = 1.6f;
+constexpr uint32_t kPlaybackCropY = 270;
+constexpr uint32_t kPlaybackCropHeight = 180;
+constexpr uint32_t kViewCropY = 60;
+constexpr uint32_t kViewCropHeight = 600;
 
 } // namespace
 
@@ -394,8 +398,8 @@ private:
     XrVector3f uiAnchorOrigin_{};
     float uiYaw_ = 0.0f;
     std::array<UiPanelPlacement, 2> uiPanelPlacement_{{
-        {-kUiPanelCenterX, kUiPanelCenterY, -kUiPanelDistance, kUiPanelMeters},
-        { kUiPanelCenterX, kUiPanelCenterY, -kUiPanelDistance, kUiPanelMeters}}};
+        {-0.75f, kUiPanelCenterY, -kUiPanelDistance, 1.7f},
+        { 0.95f, -0.20f, -kUiPanelDistance, 1.0f}}};
     std::array<UiDrag, 2> uiDrags_{};
     bool uiUploadAcquired_ = false;
     uint64_t uiUploadedGeneration_ = 0;
@@ -777,9 +781,10 @@ bool OpenXrVulkanMpvRenderer::Impl::createUiResources(
         layer.space = session_->space();
         layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
         layer.subImage.swapchain = uiSwapchain_.handle();
-        layer.subImage.imageRect.offset = {static_cast<int32_t>(panel * kUiPanelWidth), 0};
+        layer.subImage.imageRect.offset = {static_cast<int32_t>(panel * kUiPanelWidth),
+            static_cast<int32_t>(panel == 0 ? kPlaybackCropY : kViewCropY)};
         layer.subImage.imageRect.extent = {static_cast<int32_t>(kUiPanelWidth),
-                                           static_cast<int32_t>(kUiHeight)};
+            static_cast<int32_t>(panel == 0 ? kPlaybackCropHeight : kViewCropHeight)};
         updateUiPanelPose(panel);
     }
     log("event=VULKAN_UI_PANELS_READY format=" + std::to_string(uiFormat_) +
@@ -899,10 +904,11 @@ void OpenXrVulkanMpvRenderer::Impl::updateUiPanelPose(size_t panel) {
     layer.pose.position = {uiAnchorOrigin_.x + c * placement.x + s * placement.z,
                            uiAnchorOrigin_.y + placement.y,
                            uiAnchorOrigin_.z - s * placement.x + c * placement.z};
-    layer.pose.orientation = {0.0f, std::sin(uiYaw_ * 0.5f), 0.0f,
-                              std::cos(uiYaw_ * 0.5f)};
+    const float yaw = uiYaw_ + std::atan2(-placement.x, -placement.z);
+    layer.pose.orientation = {0.0f, std::sin(yaw * 0.5f), 0.0f,
+                              std::cos(yaw * 0.5f)};
     layer.size = {placement.width,
-                  placement.width * static_cast<float>(kUiHeight) / kUiPanelWidth};
+                  placement.width * static_cast<float>(panel == 0 ? kPlaybackCropHeight : kViewCropHeight) / kUiPanelWidth};
 }
 
 bool OpenXrVulkanMpvRenderer::Impl::updateSourceImage(bool *rendered) {
@@ -1303,7 +1309,7 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
                         const float sx = drag.hitX >= drag.start.x ? 1.0f : -1.0f;
                         const float sy = drag.hitY >= drag.start.y ? 1.0f : -1.0f;
                         panel.width = std::clamp(drag.start.width + 1.2f *
-                            (sx * (x - drag.hitX) + sy * (y - drag.hitY)), 0.55f, 1.8f);
+                            (sx * (x - drag.hitX) + sy * (y - drag.hitY)), 0.55f, 2.4f);
                         uiRayDistances_[hand] = distance;
                     }
                 }
@@ -1317,25 +1323,35 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
             float bestX = 0.0f, bestY = 0.0f, bestU = 0.0f, bestV = 0.0f;
             for (size_t panelIndex = 0; panelIndex < uiLayers_.size(); ++panelIndex) {
                 const auto &panel = uiPanelPlacement_[panelIndex];
-                const float distance = (panel.z - localOriginZ) / localDirectionZ;
+                const float yaw = std::atan2(-panel.x, -panel.z);
+                const float c = std::cos(yaw), s = std::sin(yaw);
+                const float ox = localOriginX - panel.x, oz = localOriginZ - panel.z;
+                const float planeOriginZ = s * ox + c * oz;
+                const float planeDirectionZ = s * localDirectionX + c * localDirectionZ;
+                if (std::abs(planeDirectionZ) < 0.001f) continue;
+                const float distance = -planeOriginZ / planeDirectionZ;
                 if (distance <= 0.0f || distance >= bestDistance) continue;
                 const float x = localOriginX + distance * localDirectionX;
                 const float y = localOriginY + distance * direction.y;
                 const float halfWidth = panel.width * 0.5f;
-                const float halfHeight = halfWidth * kUiHeight / kUiPanelWidth;
-                if (std::abs(x - panel.x) > halfWidth ||
+                const float halfHeight = halfWidth * (panelIndex == 0 ? kPlaybackCropHeight : kViewCropHeight) / kUiPanelWidth;
+                const float planeX = c * (x - panel.x) - s *
+                    (localOriginZ + distance * localDirectionZ - panel.z);
+                if (std::abs(planeX) > halfWidth ||
                     std::abs(y - panel.y) > halfHeight) continue;
                 bestPanel = panelIndex;
                 bestDistance = distance;
                 bestX = x; bestY = y;
-                bestU = 0.5f + (x - panel.x) / panel.width;
+                bestU = 0.5f + planeX / panel.width;
                 bestV = 0.5f - (y - panel.y) / (2.0f * halfHeight);
             }
             if (bestPanel < uiLayers_.size()) {
                 cursorHit[hand] = uiHit[hand] = true;
                 uiRayDistances_[hand] = bestDistance;
                 cursorX[hand] = (static_cast<float>(bestPanel) + bestU) * 0.5f;
-                cursorY[hand] = bestV;
+                cursorY[hand] = bestPanel == 0 ?
+                    (kPlaybackCropY + bestV * kPlaybackCropHeight) / kUiHeight :
+                    (kViewCropY + bestV * kViewCropHeight) / kUiHeight;
                 if (gripPressed) {
                     const bool corner = (bestU < 0.12f || bestU > 0.88f) &&
                                         (bestV < 0.18f || bestV > 0.82f);
