@@ -2246,8 +2246,8 @@ button:disabled {
   left: 50%;
   width: calc(100% - 90px);
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 10px;
   transform: translate(-50%, -50%);
 }
 
@@ -2281,23 +2281,25 @@ button:disabled {
 }
 
 .player.vr-panel-mode .vr-volume-control {
-  grid-column: 1 / -1;
+  grid-column: auto;
   min-height: 104px;
-  flex-direction: row;
-  gap: 18px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
 }
 
 .player.vr-panel-mode .vr-volume-control input {
-  flex: 1;
+  flex: none;
+  width: 100%;
   min-width: 0;
-  height: 44px;
+  height: 28px;
   accent-color: #82b8ff;
 }
 
 .player.vr-panel-mode #vrExit {
-  grid-column: 1 / -1;
-  min-height: 76px;
-  flex-direction: row;
+  grid-column: auto;
+  min-height: 105px;
+  flex-direction: column;
 }
 
 .player.vr-panel-mode .vr-panel-move-handle,

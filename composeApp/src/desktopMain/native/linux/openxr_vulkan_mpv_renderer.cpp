@@ -428,10 +428,12 @@ private:
     XrAction aimAction_ = XR_NULL_HANDLE;
     XrAction selectAction_ = XR_NULL_HANDLE;
     XrAction triggerAction_ = XR_NULL_HANDLE;
+    XrAction gripAction_ = XR_NULL_HANDLE;
     std::array<XrPath, 2> handPaths_{XR_NULL_PATH, XR_NULL_PATH};
     std::array<XrSpace, 2> aimSpaces_{XR_NULL_HANDLE, XR_NULL_HANDLE};
     std::array<XrPosef, 2> aimPoses_{};
     std::array<bool, 2> controllerClickDown_{false, false};
+    std::array<bool, 2> controllerGripDown_{false, false};
     std::array<bool, 2> controllerTracked_{false, false};
     std::array<float, 2> uiRayDistances_{3.5f, 3.5f};
     bool controllerAimValid_ = false;
@@ -518,6 +520,8 @@ bool OpenXrVulkanMpvRenderer::Impl::createActions(std::string *error) {
     if (XR_FAILED(result)) return fail(error, "create select action: " + xrErrorName(xrInstance_, result));
     result = createAction(XR_ACTION_TYPE_FLOAT_INPUT, "trigger", "Trigger", &triggerAction_);
     if (XR_FAILED(result)) return fail(error, "create trigger action: " + xrErrorName(xrInstance_, result));
+    result = createAction(XR_ACTION_TYPE_FLOAT_INPUT, "grip", "Grip", &gripAction_);
+    if (XR_FAILED(result)) return fail(error, "create grip action: " + xrErrorName(xrInstance_, result));
 
     const char *profiles[] = {
         hasSteamFrameControllers_ ? "/interaction_profiles/valve/frame_controller_valve" : nullptr,
@@ -545,6 +549,12 @@ bool OpenXrVulkanMpvRenderer::Impl::createActions(std::string *error) {
                 XrPath bindingPath = XR_NULL_PATH;
                 if (XR_SUCCEEDED(xrStringToPath(xrInstance_, path.c_str(), &bindingPath)))
                     bindings.push_back({candidate.second, bindingPath});
+            }
+            if (!simple) {
+                XrPath gripPath = XR_NULL_PATH;
+                const std::string path = prefix + "/input/squeeze/value";
+                if (XR_SUCCEEDED(xrStringToPath(xrInstance_, path.c_str(), &gripPath)))
+                    bindings.push_back({gripAction_, gripPath});
             }
         }
         if (bindings.empty()) continue;
@@ -1219,9 +1229,18 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
         const XrResult triggerResult = xrGetActionStateFloat(session_->handle(), &triggerInfo, &trigger);
         const bool down = (XR_SUCCEEDED(selectResult) && select.isActive && select.currentState) ||
             (XR_SUCCEEDED(triggerResult) && trigger.isActive && trigger.currentState >= 0.65f);
-        pressed[hand] = down && !controllerClickDown_[hand];
+        XrActionStateGetInfo gripInfo{XR_TYPE_ACTION_STATE_GET_INFO};
+        gripInfo.action = gripAction_;
+        gripInfo.subactionPath = handPaths_[hand];
+        XrActionStateFloat grip{XR_TYPE_ACTION_STATE_FLOAT};
+        const XrResult gripResult = xrGetActionStateFloat(session_->handle(), &gripInfo, &grip);
+        const bool gripDown = XR_SUCCEEDED(gripResult) && grip.isActive &&
+            grip.currentState >= (controllerGripDown_[hand] ? 0.55f : 0.75f);
+        const bool gripPressed = gripDown && !controllerGripDown_[hand];
+        controllerGripDown_[hand] = gripDown;
+        pressed[hand] = down && !controllerClickDown_[hand] && !gripDown;
         controllerClickDown_[hand] = down;
-        if (!down && uiDrags_[hand].mode != UiDragMode::Idle) {
+        if (!gripDown && uiDrags_[hand].mode != UiDragMode::Idle) {
             const auto &panel = uiPanelPlacement_[uiDrags_[hand].panel];
             log("event=VULKAN_UI_PANEL_DRAG_END panel=" +
                 std::to_string(uiDrags_[hand].panel) + " width=" +
@@ -1281,8 +1300,10 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
                     if (distance > 0.0f) {
                         const float x = localOriginX + distance * localDirectionX;
                         const float y = localOriginY + distance * direction.y;
-                        panel.width = std::clamp(drag.start.width +
-                            1.2f * ((x - drag.hitX) + (drag.hitY - y)), 0.55f, 1.8f);
+                        const float sx = drag.hitX >= drag.start.x ? 1.0f : -1.0f;
+                        const float sy = drag.hitY >= drag.start.y ? 1.0f : -1.0f;
+                        panel.width = std::clamp(drag.start.width + 1.2f *
+                            (sx * (x - drag.hitX) + sy * (y - drag.hitY)), 0.55f, 1.8f);
                         uiRayDistances_[hand] = distance;
                     }
                 }
@@ -1315,9 +1336,10 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
                 uiRayDistances_[hand] = bestDistance;
                 cursorX[hand] = (static_cast<float>(bestPanel) + bestU) * 0.5f;
                 cursorY[hand] = bestV;
-                if (pressed[hand] && (bestV < 0.12f ||
-                                     (bestU > 0.86f && bestV > 0.86f))) {
-                    drag.mode = bestV < 0.12f ? UiDragMode::Move : UiDragMode::Resize;
+                if (gripPressed) {
+                    const bool corner = (bestU < 0.12f || bestU > 0.88f) &&
+                                        (bestV < 0.18f || bestV > 0.82f);
+                    drag.mode = corner ? UiDragMode::Resize : UiDragMode::Move;
                     drag.panel = bestPanel;
                     drag.start = uiPanelPlacement_[bestPanel];
                     drag.controllerZ = localOriginZ;
@@ -1573,7 +1595,7 @@ void OpenXrVulkanMpvRenderer::Impl::destroySessionResources() {
     session_.reset();
     if (actionSet_ != XR_NULL_HANDLE) xrDestroyActionSet(actionSet_);
     actionSet_ = XR_NULL_HANDLE;
-    aimAction_ = selectAction_ = triggerAction_ = XR_NULL_HANDLE;
+    aimAction_ = selectAction_ = triggerAction_ = gripAction_ = XR_NULL_HANDLE;
     if (commandPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(vulkan_.device(), commandPool_, nullptr);
     commandPool_ = VK_NULL_HANDLE;
     commandBuffer_ = VK_NULL_HANDLE;
