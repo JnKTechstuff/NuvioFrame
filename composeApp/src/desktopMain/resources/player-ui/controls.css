@@ -2359,13 +2359,31 @@ button:disabled {
 .player.vr-panel-mode .vr-position-panel::before {
   content: "";
   position: absolute;
-  top: 7px;
+  bottom: 7px;
   left: 42%;
   width: 16%;
   height: 3px;
   border-radius: 4px;
-  background: #657185;
+  background: #a4b1c5;
+  opacity: 0;
+  transition: opacity 120ms ease;
   pointer-events: none;
+}
+.player.vr-panel-mode.vr-near-playback .vr-playback-bar::before,
+.player.vr-panel-mode.vr-near-view .vr-position-panel::before {
+  opacity: 1;
+}
+.player.vr-panel-mode .vr-position-panel {
+  position: absolute;
+  top: 8.34%;
+  bottom: 8.34%;
+  left: 6%;
+  width: 88%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-bottom: 22px;
 }
 .player.vr-panel-mode .vr-position-panel { position: relative; }
 .player.vr-panel-mode .vr-playback-bar button,

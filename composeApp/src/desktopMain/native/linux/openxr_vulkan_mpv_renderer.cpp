@@ -1376,13 +1376,15 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
                 const float halfHeight = halfWidth * (panelIndex == 0 ? kPlaybackCropHeight : kViewCropHeight) / kUiPanelWidth;
                 const float planeX = c * (x - panel.x) - s *
                     (localOriginZ + distance * localDirectionZ - panel.z);
+                const bool nearBottom = y < panel.y - halfHeight &&
+                    y >= panel.y - halfHeight - 0.08f && std::abs(planeX) < panel.width * 0.20f;
                 if (std::abs(planeX) > halfWidth ||
-                    std::abs(y - panel.y) > halfHeight) continue;
+                    (std::abs(y - panel.y) > halfHeight && !nearBottom)) continue;
                 bestPanel = panelIndex;
                 bestDistance = distance;
                 bestX = x; bestY = y;
                 bestU = 0.5f + planeX / panel.width;
-                bestV = 0.5f - (y - panel.y) / (2.0f * halfHeight);
+                bestV = std::clamp(0.5f - (y - panel.y) / (2.0f * halfHeight), 0.0f, 1.0f);
             }
             if (bestPanel < uiLayers_.size()) {
                 cursorHit[hand] = uiHit[hand] = true;
@@ -1393,7 +1395,7 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
                     (kViewCropY + bestV * kViewCropHeight) / kUiHeight;
                 const bool corner = (bestU < 0.12f || bestU > 0.88f) &&
                                     (bestV < 0.18f || bestV > 0.82f);
-                const bool rail = bestV < 0.10f;
+                const bool rail = bestV > 0.88f && bestU > 0.30f && bestU < 0.70f;
                 if (gripPressed || (pressed[hand] && (corner || rail))) {
                     drag.mode = corner ? UiDragMode::Resize : UiDragMode::Move;
                     drag.panel = bestPanel;

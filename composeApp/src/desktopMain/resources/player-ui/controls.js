@@ -4777,6 +4777,12 @@ send("controlsReady", 0);
 // can interact with the same composited controls as mouse/touch input.
 let vrHoveredElement = null;
 window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
+  const nearPlayback = normalizedX >= 0.15 && normalizedX <= 0.35 &&
+    normalizedY >= 0.595 && normalizedY <= 0.645;
+  const nearView = normalizedX >= 0.65 && normalizedX <= 0.85 &&
+    normalizedY >= 0.825 && normalizedY <= 0.94;
+  root.classList.toggle("vr-near-playback", nearPlayback);
+  root.classList.toggle("vr-near-view", nearView);
   if (normalizedX < 0 || normalizedY < 0) {
     if (vrHoveredElement) vrHoveredElement.classList.remove("vr-hover");
     if (vrHoveredElement) send("vrPointerHover", -1);
