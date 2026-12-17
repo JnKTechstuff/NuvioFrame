@@ -11,5 +11,8 @@ layout(push_constant) uniform ControllerPush {
 
 void main() {
     outColor = texture(modelTexture, texcoord) * pc.baseColor;
+    // SteamVR's supplied controller atlas is almost black. Lift its unlit
+    // texture enough to remain distinguishable against the cinema backdrop.
+    outColor.rgb = max(outColor.rgb, vec3(0.16) * pc.baseColor.rgb);
     if (outColor.a < 0.01) discard;
 }

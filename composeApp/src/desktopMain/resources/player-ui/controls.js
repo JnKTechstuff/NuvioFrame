@@ -7,6 +7,13 @@ const volumeControl = document.getElementById("volumeControl");
 const volumeButton = document.getElementById("volumeButton");
 const volumeIcon = document.getElementById("volumeIcon");
 const volumeSlider = document.getElementById("volumeSlider");
+const vrVolumeSlider = document.getElementById("vrVolumeSlider");
+const vrPlayPause = document.getElementById("vrPlayPause");
+const vrPlayPauseIcon = document.getElementById("vrPlayPauseIcon");
+const vrPlayPauseLabel = document.getElementById("vrPlayPauseLabel");
+const vrNextEpisode = document.getElementById("vrNextEpisode");
+const vrSources = document.getElementById("vrSources");
+const vrExit = document.getElementById("vrExit");
 const bufferingStatus = document.getElementById("bufferingStatus");
 const playbackError = document.getElementById("playbackError");
 const playbackErrorTitle = document.getElementById("playbackErrorTitle");
@@ -656,6 +663,10 @@ const syncVolumeControl = () => {
   const label = percent === 0 ? mutedStr : volumeFormat.replace("%s", `${percent}%`).replace("%1$s", `${percent}%`);
   volumeControl.style.setProperty("--volume-position", `${sliderPosition}%`);
   volumeSlider.value = String(percent);
+  if (vrVolumeSlider) {
+    vrVolumeSlider.value = String(percent);
+    vrVolumeSlider.setAttribute("aria-label", label);
+  }
   volumeSlider.setAttribute("aria-label", label);
   volumeSlider.setAttribute("aria-valuetext", percent > 100 ? `${percent}%, boosted` : `${percent}%`);
   volumeSlider.setAttribute("title", label);
@@ -2945,6 +2956,12 @@ const renderChrome = () => {
   syncActionFocusState();
 
   const playPauseLabel = isPlaying ? state.pauseLabel : state.playLabel;
+  setAttr(vrPlayPause, "aria-label", playPauseLabel || (isPlaying ? "Pause" : "Play"));
+  setAttr(vrPlayPauseIcon, "href", isPlaying ? "#icon-pause" : "#icon-play");
+  setTextContent(vrPlayPauseLabel, playPauseLabel || (isPlaying ? "Pause" : "Play"));
+  vrNextEpisode.disabled = !state.nextEpisodePlayable;
+  vrSources.disabled = !state.showSources;
+  setAttr(vrExit, "aria-label", state.vrPlaybackExitLabel || "Close VR");
   if (toggle) {
     setAttr(toggle, "aria-label", playPauseLabel || (isPlaying ? "Pause" : "Play"));
   }
@@ -3777,6 +3794,15 @@ volumeSlider.addEventListener("input", event => {
   }
   syncVolumeControl();
   showPlayerToast(volumeToastLabel());
+  send("volumeChange", nextLevel);
+});
+
+vrVolumeSlider.addEventListener("input", event => {
+  if (event && !event.isTrusted) return;
+  const nextLevel = Math.max(0, Math.min(maxVolumeLevel, Number(vrVolumeSlider.value) / 100));
+  state.volumeLevel = nextLevel;
+  if (nextLevel > 0) preMuteVolumeLevel = nextLevel;
+  syncVolumeControl();
   send("volumeChange", nextLevel);
 });
 
@@ -4734,17 +4760,11 @@ send("controlsReady", 0);
 // Native OpenXR controller ray input arrives in normalized coordinates so it
 // can interact with the same composited controls as mouse/touch input.
 let vrHoveredElement = null;
-const vrPointerIndicator = document.createElement("div");
-vrPointerIndicator.className = "vr-pointer-indicator";
-vrPointerIndicator.hidden = true;
-root.appendChild(vrPointerIndicator);
-
 window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   if (normalizedX < 0 || normalizedY < 0) {
     if (vrHoveredElement) vrHoveredElement.classList.remove("vr-hover");
     if (vrHoveredElement) send("vrPointerHover", -1);
     vrHoveredElement = null;
-    vrPointerIndicator.hidden = true;
     return "left-panel";
   }
   const x = Math.max(0, Math.min(1, Number(normalizedX))) * window.innerWidth;
@@ -4753,9 +4773,6 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   // was hidden when the previous frame was composited into the video.
   revealChrome();
   const target = document.elementFromPoint(x, y);
-  vrPointerIndicator.hidden = false;
-  vrPointerIndicator.style.left = `${x}px`;
-  vrPointerIndicator.style.top = `${y}px`;
   const hover = target && target.closest("button, input, [data-command], a, .progress, .volume-control");
   if (vrHoveredElement !== hover) {
     if (vrHoveredElement) vrHoveredElement.classList.remove("vr-hover");
@@ -4787,10 +4804,8 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
   const targetKind = range ? 2 : button ? 1 : target.closest("#seek, .progress, .volume-control, [data-command], a") ? 3 : 0;
   if (hover) {
     hover.classList.add("vr-pressed");
-    vrPointerIndicator.classList.add("pressed");
     window.setTimeout(() => {
       hover.classList.remove("vr-pressed");
-      vrPointerIndicator.classList.remove("pressed");
     }, 170);
   }
   send("vrPointerTarget", targetKind);
@@ -4802,7 +4817,7 @@ window.playerVrPointer = (normalizedX, normalizedY, click = false) => {
     const min = Number(range.min) || 0;
     const max = Number(range.max) || 100;
     range.value = String(min + (max - min) * Math.max(0, Math.min(1, (x - rect.left) / rect.width)));
-    if (range === volumeSlider) {
+    if (range === volumeSlider || range === vrVolumeSlider) {
       const nextLevel = Math.max(0, Math.min(maxVolumeLevel, Number(range.value) / 100));
       state.volumeLevel = nextLevel;
       if (nextLevel > 0) preMuteVolumeLevel = nextLevel;

@@ -2232,6 +2232,110 @@ button:disabled {
   background: rgba(12, 17, 27, .96);
 }
 
+.vr-playback-bar,
+.vr-panel-move-handle,
+.vr-panel-resize-handle { display: none; }
+
+.player.vr-panel-mode .content > :not(.vr-playback-bar):not(.vr-panel-move-handle):not(.vr-panel-resize-handle):not(.modal-layer) {
+  display: none !important;
+}
+
+.player.vr-panel-mode .vr-playback-bar {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(100% - 90px);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  transform: translate(-50%, -50%);
+}
+
+.player.vr-panel-mode .vr-playback-bar button,
+.player.vr-panel-mode .vr-volume-control {
+  min-height: 105px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 18px;
+  border: 1px solid rgba(190, 216, 255, .24);
+  background: rgba(63, 81, 112, .46);
+  color: #f4f8ff;
+  font-size: 19px;
+  font-weight: 650;
+  text-align: center;
+}
+
+.player.vr-panel-mode .vr-playback-bar button:disabled {
+  opacity: .4;
+}
+
+.player.vr-panel-mode .vr-playback-bar svg,
+.player.vr-panel-mode .vr-volume-control svg {
+  width: 30px;
+  height: 30px;
+  fill: currentColor;
+}
+
+.player.vr-panel-mode .vr-volume-control {
+  grid-column: 1 / -1;
+  min-height: 104px;
+  flex-direction: row;
+  gap: 18px;
+}
+
+.player.vr-panel-mode .vr-volume-control input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  accent-color: #82b8ff;
+}
+
+.player.vr-panel-mode #vrExit {
+  grid-column: 1 / -1;
+  min-height: 76px;
+  flex-direction: row;
+}
+
+.player.vr-panel-mode .vr-panel-move-handle,
+.player.vr-panel-mode .vr-panel-resize-handle {
+  position: absolute;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #b9d8ff;
+  background: rgba(54, 81, 119, .68);
+  font-size: 19px;
+  font-weight: 650;
+  pointer-events: none;
+}
+
+.player.vr-panel-mode .vr-panel-move-handle {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 12%;
+  border-radius: 22px 22px 0 0;
+}
+
+.player.vr-panel-mode .vr-panel-resize-handle {
+  right: 0;
+  bottom: 0;
+  width: 14%;
+  height: 14%;
+  border-radius: 18px 0 22px 0;
+}
+
+.player.vr-panel-mode .content > .modal-layer:not(.vr-position-modal) {
+  top: 12%;
+  bottom: 0;
+  height: 88%;
+}
+
 .player.vr-panel-mode .vr-position-modal,
 .player.vr-panel-mode .vr-position-modal[hidden] {
   display: flex !important;
@@ -2262,24 +2366,6 @@ button:disabled {
 .player.vr-panel-mode .vr-pressed {
   outline-color: #fff !important;
   background-color: rgba(82, 143, 235, .55) !important;
-}
-
-.vr-pointer-indicator {
-  position: absolute;
-  z-index: 100;
-  width: 14px;
-  height: 14px;
-  border: 2px solid #bfe9ff;
-  border-radius: 50%;
-  background: rgba(45, 156, 238, .3);
-  box-shadow: 0 0 8px rgba(86, 189, 255, .85);
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-
-.vr-pointer-indicator.pressed {
-  background: #fff;
-  box-shadow: 0 0 13px #8ed5ff;
 }
 
 .player-rail-modal.modal-visible .track-panel {

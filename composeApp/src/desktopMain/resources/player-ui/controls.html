@@ -186,6 +186,15 @@
       </div>
     </section>
     <div class="content">
+      <div class="vr-panel-move-handle" aria-hidden="true">Playback · drag to move</div>
+      <div class="vr-playback-bar" id="vrPlaybackBar">
+        <button id="vrPlayPause" data-command="toggle" type="button" aria-label="Play"><svg><use id="vrPlayPauseIcon" href="#icon-play"></use></svg><span id="vrPlayPauseLabel">Play</span></button>
+        <button id="vrNextEpisode" data-command="playNextEpisode" type="button" aria-label="Next episode"><svg><use href="#icon-skip-next"></use></svg><span>Next</span></button>
+        <button id="vrSources" data-command="sources" type="button" aria-label="Choose source"><svg><use href="#icon-source"></use></svg><span>Sources</span></button>
+        <label class="vr-volume-control"><svg><use href="#icon-volume"></use></svg><span>Volume</span><input id="vrVolumeSlider" type="range" min="0" max="200" value="100" aria-label="Volume"></label>
+        <button id="vrExit" data-command="vrPlayback" type="button" aria-label="Close VR"><svg><use href="#icon-close"></use></svg><span>Close VR</span></button>
+      </div>
+      <div class="vr-panel-resize-handle" aria-hidden="true">Resize ↘</div>
       <header class="header">
         <nav class="header-actions" aria-label="Player actions">
           <button class="header-button" id="submitIntroButton" data-command="submitIntro" aria-label="Submit intro"><svg><use href="#icon-flag"></use></svg></button>
@@ -324,6 +333,7 @@
         </div>
       </section>
       <section class="modal-layer vr-position-modal" id="vrModal" aria-label="VR screen position" hidden>
+        <div class="vr-panel-move-handle" aria-hidden="true">Cinema · drag to move</div>
         <div class="vr-position-panel">
           <h2 id="vrPositionTitle">VR screen position</h2>
           <label><span id="vrDistanceLabel">Distance</span><output id="vrDistanceValue">3.0 m</output><input id="vrDistanceInput" type="range" min="0.5" max="12" step="0.1" value="3"></label>
@@ -335,6 +345,7 @@
             <button id="vrDoneButton" type="button">Done</button>
           </div>
         </div>
+        <div class="vr-panel-resize-handle" aria-hidden="true">Resize ↘</div>
       </section>
       <section class="modal-layer player-rail-modal" id="audioModal" aria-label="Audio tracks" hidden>
         <div class="track-panel audio-rail-panel">

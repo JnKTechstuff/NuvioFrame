@@ -136,6 +136,8 @@ struct VrVulkanControllerModels::Impl {
         bool poseDiagnosticLogged = false;
         bool poseValidLogged = false;
         bool aimFallbackLogged = false;
+        bool nodeStateLogged = false;
+        bool staticNodes = false;
     };
     struct Target {
         struct Depth {
@@ -188,6 +190,7 @@ struct VrVulkanControllerModels::Impl {
     std::array<XrPosef, 2> aimPoses{};
     std::array<bool, 2> aimTracked{};
     std::array<float, 2> rayDistances{3.5f, 3.5f};
+    std::array<bool, 2> rayPressed{};
     bool supported = false;
     bool dirty = true;
     std::chrono::steady_clock::time_point nextEnumeration{};
@@ -210,7 +213,8 @@ struct VrVulkanControllerModels::Impl {
                        std::string *error);
     void update(XrTime time, bool changed, const std::array<XrPosef, 2> &poses,
                 const std::array<bool, 2> &tracked,
-                const std::array<float, 2> &distances);
+                const std::array<float, 2> &distances,
+                const std::array<bool, 2> &pressed);
     void enumerateModels();
     void updateModel(Model &model, XrTime time);
     bool hasVisibleModels() const;
@@ -970,6 +974,16 @@ void VrVulkanControllerModels::Impl::updateModel(Model &model, XrTime time) {
                 " reason=" + xrError(instance, stateResult));
             return;
         }
+        const size_t visibleCount = std::count_if(model.nodeStates.begin(), model.nodeStates.end(),
+            [](const XrRenderModelNodeStateEXT &node) { return node.isVisible == XR_TRUE; });
+        model.staticNodes = visibleCount == 0;
+        if (!model.nodeStateLogged) {
+            log("event=VULKAN_CONTROLLER_NODE_STATE id=" + std::to_string(model.id) +
+                " visible=" + std::to_string(visibleCount) +
+                " total=" + std::to_string(model.nodeStates.size()) +
+                " static-fallback=" + (model.staticNodes ? "yes" : "no"));
+            model.nodeStateLogged = true;
+        }
     }
     XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
     const XrResult result = xrLocateSpace(model.space, baseSpace, time, &location);
@@ -1016,10 +1030,11 @@ void VrVulkanControllerModels::Impl::updateModel(Model &model, XrTime time) {
 
 void VrVulkanControllerModels::Impl::update(XrTime time, bool changed,
     const std::array<XrPosef, 2> &poses, const std::array<bool, 2> &tracked,
-    const std::array<float, 2> &distances) {
+    const std::array<float, 2> &distances, const std::array<bool, 2> &pressed) {
     aimPoses = poses;
     aimTracked = tracked;
     rayDistances = distances;
+    rayPressed = pressed;
     if (changed) dirty = true;
     const auto now = std::chrono::steady_clock::now();
     if (dirty || (models.empty() && now >= nextEnumeration)) {
@@ -1044,12 +1059,16 @@ bool VrVulkanControllerModels::Impl::drawNode(
     Mat4 local{};
     const XrRenderModelNodeStateEXT *state = nullptr;
     bool visible = true;
-    if (node->name) {
+    if (!model.staticNodes && node->name) {
         const auto found = model.nodeStateIndices.find(node->name);
         if (found != model.nodeStateIndices.end() && found->second < model.nodeStates.size()) {
             state = &model.nodeStates[found->second];
             visible = state->isVisible == XR_TRUE;
         }
+    }
+    if (node->name && std::strcmp(node->name, "body") == 0) {
+        state = nullptr;
+        visible = true;
     }
     if (!visible) return true;
     if (state) local = poseMatrix(state->nodePose);
@@ -1135,11 +1154,12 @@ bool VrVulkanControllerModels::Impl::record(
             rayScale.v[10] = std::clamp(rayDistances[hand] / 3.5f, 0.02f, 1.0f);
             struct Push { Mat4 mvp; std::array<float, 4> color; } push{
                 multiply(vp, multiply(poseMatrix(aimPoses[hand]), rayScale)),
-                {0.72f, 0.88f, 1.0f, 0.7f}};
+                rayPressed[hand] ? std::array<float, 4>{1.0f, 1.0f, 1.0f, 0.95f} :
+                    std::array<float, 4>{0.72f, 0.88f, 1.0f, 0.7f}};
             vkCmdPushConstants(command, pipelineLayout,
                 VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                 0, sizeof(push), &push);
-            vkCmdDrawIndexed(command, 12, 1, 0, 0, 0);
+            vkCmdDrawIndexed(command, 24, 1, 0, 0, 0);
         }
     }
     vkCmdEndRenderPass(command);
@@ -1223,8 +1243,13 @@ bool VrVulkanControllerModels::create(
         {{-0.002f, 0.0f, -3.5f}, {0, 1}}, {{0.002f, 0.0f, -3.5f}, {1, 1}},
         {{0.0f, -0.002f, -0.04f}, {0, 0}}, {{0.0f, 0.002f, -0.04f}, {1, 0}},
         {{0.0f, -0.002f, -3.5f}, {0, 1}}, {{0.0f, 0.002f, -3.5f}, {1, 1}},
+        {{-0.015f, -0.003f, -3.5f}, {0, 0}}, {{0.015f, -0.003f, -3.5f}, {1, 0}},
+        {{-0.015f, 0.003f, -3.5f}, {0, 1}}, {{0.015f, 0.003f, -3.5f}, {1, 1}},
+        {{-0.003f, -0.015f, -3.5f}, {0, 0}}, {{0.003f, -0.015f, -3.5f}, {1, 0}},
+        {{-0.003f, 0.015f, -3.5f}, {0, 1}}, {{0.003f, 0.015f, -3.5f}, {1, 1}},
     };
-    const uint32_t rayIndices[] = {0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7};
+    const uint32_t rayIndices[] = {0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7,
+                                   8, 9, 10, 10, 9, 11, 12, 13, 14, 14, 13, 15};
     if (!impl->createBuffer(sizeof(ray), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                             ray, &impl->rayVertices, error) ||
         !impl->createBuffer(sizeof(rayIndices), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
@@ -1245,9 +1270,9 @@ bool VrVulkanControllerModels::create(
 
 void VrVulkanControllerModels::update(XrTime displayTime, bool modelListChanged,
     const std::array<XrPosef, 2> &aimPoses, const std::array<bool, 2> &aimTracked,
-    const std::array<float, 2> &rayDistances) {
+    const std::array<float, 2> &rayDistances, const std::array<bool, 2> &pressed) {
     if (impl_ && available_)
-        impl_->update(displayTime, modelListChanged, aimPoses, aimTracked, rayDistances);
+        impl_->update(displayTime, modelListChanged, aimPoses, aimTracked, rayDistances, pressed);
 }
 
 bool VrVulkanControllerModels::record(

@@ -21,6 +21,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -162,6 +163,16 @@ private:
     struct EyeSwapchain {
         OpenXrVulkanSwapchain swapchain;
         XrCompositionLayerProjectionView layerView{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+    };
+    struct UiPanelPlacement { float x, y, z, width; };
+    enum class UiDragMode { None, Move, Resize };
+    struct UiDrag {
+        UiDragMode mode = UiDragMode::None;
+        size_t panel = 0;
+        UiPanelPlacement start{};
+        float controllerZ = 0.0f;
+        float offsetX = 0.0f, offsetY = 0.0f;
+        float hitX = 0.0f, hitY = 0.0f;
     };
 
     void renderThread() {
@@ -332,6 +343,7 @@ private:
     bool recordUiUpload(VkCommandBuffer command, std::string *error);
     bool finishUiUpload(std::string *error);
     void anchorUiPanels(const std::vector<XrView> &views);
+    void updateUiPanelPose(size_t panel);
     void destroyUiResources();
     void destroySessionResources();
     void destroyGraphics();
@@ -381,6 +393,10 @@ private:
     bool uiAnchored_ = false;
     XrVector3f uiAnchorOrigin_{};
     float uiYaw_ = 0.0f;
+    std::array<UiPanelPlacement, 2> uiPanelPlacement_{{
+        {-kUiPanelCenterX, kUiPanelCenterY, -kUiPanelDistance, kUiPanelMeters},
+        { kUiPanelCenterX, kUiPanelCenterY, -kUiPanelDistance, kUiPanelMeters}}};
+    std::array<UiDrag, 2> uiDrags_{};
     bool uiUploadAcquired_ = false;
     uint64_t uiUploadedGeneration_ = 0;
     std::mutex uiFrameMutex_;
@@ -754,11 +770,7 @@ bool OpenXrVulkanMpvRenderer::Impl::createUiResources(
         layer.subImage.imageRect.offset = {static_cast<int32_t>(panel * kUiPanelWidth), 0};
         layer.subImage.imageRect.extent = {static_cast<int32_t>(kUiPanelWidth),
                                            static_cast<int32_t>(kUiHeight)};
-        layer.pose.orientation.w = 1.0f;
-        layer.pose.position = {panel == 0 ? -kUiPanelCenterX : kUiPanelCenterX,
-                               kUiPanelCenterY, -kUiPanelDistance};
-        layer.size = {kUiPanelMeters,
-                      kUiPanelMeters * static_cast<float>(kUiHeight) / kUiPanelWidth};
+        updateUiPanelPose(panel);
     }
     log("event=VULKAN_UI_PANELS_READY format=" + std::to_string(uiFormat_) +
         " resolution=" + std::to_string(kUiWidth) + "x" + std::to_string(kUiHeight));
@@ -848,6 +860,7 @@ void OpenXrVulkanMpvRenderer::Impl::destroyUiResources() {
     uiAnchored_ = false;
     uiAnchorOrigin_ = {};
     uiYaw_ = 0.0f;
+    uiDrags_ = {};
     uiUploadedGeneration_ = 0;
 }
 
@@ -860,21 +873,26 @@ void OpenXrVulkanMpvRenderer::Impl::anchorUiPanels(const std::vector<XrView> &vi
     const float forwardX = -2.0f * (q.x * q.z + q.w * q.y);
     const float forwardZ = -(1.0f - 2.0f * (q.x * q.x + q.y * q.y));
     uiYaw_ = std::atan2(-forwardX, -forwardZ);
-    const float c = std::cos(uiYaw_), s = std::sin(uiYaw_);
-    for (size_t panel = 0; panel < uiLayers_.size(); ++panel) {
-        const float localX = panel == 0 ? -kUiPanelCenterX : kUiPanelCenterX;
-        auto &pose = uiLayers_[panel].pose;
-        pose.position = {uiAnchorOrigin_.x + c * localX - s * kUiPanelDistance,
-                         uiAnchorOrigin_.y + kUiPanelCenterY,
-                         uiAnchorOrigin_.z - s * localX - c * kUiPanelDistance};
-        pose.orientation = {0.0f, std::sin(uiYaw_ * 0.5f), 0.0f,
-                            std::cos(uiYaw_ * 0.5f)};
-    }
+    for (size_t panel = 0; panel < uiLayers_.size(); ++panel) updateUiPanelPose(panel);
     uiAnchored_ = true;
     log("event=VULKAN_UI_PANELS_ANCHORED origin=" +
         std::to_string(uiAnchorOrigin_.x) + "," +
         std::to_string(uiAnchorOrigin_.y) + "," +
         std::to_string(uiAnchorOrigin_.z) + " yaw=" + std::to_string(uiYaw_));
+}
+
+void OpenXrVulkanMpvRenderer::Impl::updateUiPanelPose(size_t panel) {
+    if (panel >= uiLayers_.size()) return;
+    const auto &placement = uiPanelPlacement_[panel];
+    const float c = std::cos(uiYaw_), s = std::sin(uiYaw_);
+    auto &layer = uiLayers_[panel];
+    layer.pose.position = {uiAnchorOrigin_.x + c * placement.x + s * placement.z,
+                           uiAnchorOrigin_.y + placement.y,
+                           uiAnchorOrigin_.z - s * placement.x + c * placement.z};
+    layer.pose.orientation = {0.0f, std::sin(uiYaw_ * 0.5f), 0.0f,
+                              std::cos(uiYaw_ * 0.5f)};
+    layer.size = {placement.width,
+                  placement.width * static_cast<float>(kUiHeight) / kUiPanelWidth};
 }
 
 bool OpenXrVulkanMpvRenderer::Impl::updateSourceImage(bool *rendered) {
@@ -1203,6 +1221,15 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
             (XR_SUCCEEDED(triggerResult) && trigger.isActive && trigger.currentState >= 0.65f);
         pressed[hand] = down && !controllerClickDown_[hand];
         controllerClickDown_[hand] = down;
+        if (!down && uiDrags_[hand].mode != UiDragMode::None) {
+            const auto &panel = uiPanelPlacement_[uiDrags_[hand].panel];
+            log("event=VULKAN_UI_PANEL_DRAG_END panel=" +
+                std::to_string(uiDrags_[hand].panel) + " width=" +
+                std::to_string(panel.width) + " position=" +
+                std::to_string(panel.x) + "," + std::to_string(panel.y) + "," +
+                std::to_string(panel.z));
+            uiDrags_[hand] = {};
+        }
         if (aimSpaces_[hand] == XR_NULL_HANDLE) continue;
         XrActionStateGetInfo poseInfo{XR_TYPE_ACTION_STATE_GET_INFO};
         poseInfo.action = aimAction_;
@@ -1234,25 +1261,75 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
                                    cUi * (location.pose.position.z - uiAnchorOrigin_.z);
         const float localDirectionX = cUi * direction.x - sUi * direction.z;
         const float localDirectionZ = sUi * direction.x + cUi * direction.z;
+        auto &drag = uiDrags_[hand];
+        if (drag.mode != UiDragMode::None) {
+            if (localDirectionZ < -0.001f) {
+                auto &panel = uiPanelPlacement_[drag.panel];
+                if (drag.mode == UiDragMode::Move) {
+                    panel.z = std::clamp(drag.start.z + localOriginZ - drag.controllerZ,
+                                         -4.0f, -0.65f);
+                    const float distance = (panel.z - localOriginZ) / localDirectionZ;
+                    if (distance > 0.0f) {
+                        panel.x = std::clamp(localOriginX + distance * localDirectionX -
+                                             drag.offsetX, -3.0f, 3.0f);
+                        panel.y = std::clamp(localOriginY + distance * direction.y -
+                                             drag.offsetY, -2.0f, 2.0f);
+                        uiRayDistances_[hand] = distance;
+                    }
+                } else {
+                    const float distance = (panel.z - localOriginZ) / localDirectionZ;
+                    if (distance > 0.0f) {
+                        const float x = localOriginX + distance * localDirectionX;
+                        const float y = localOriginY + distance * direction.y;
+                        panel.width = std::clamp(drag.start.width +
+                            1.2f * ((x - drag.hitX) + (drag.hitY - y)), 0.55f, 1.8f);
+                        uiRayDistances_[hand] = distance;
+                    }
+                }
+                updateUiPanelPose(drag.panel);
+            }
+            continue;
+        }
         if (uiAnchored_ && uiImageValid_ && localDirectionZ < -0.001f) {
-            const float distance = (-kUiPanelDistance - localOriginZ) / localDirectionZ;
-            if (distance > 0.0f) {
+            size_t bestPanel = uiLayers_.size();
+            float bestDistance = std::numeric_limits<float>::infinity();
+            float bestX = 0.0f, bestY = 0.0f, bestU = 0.0f, bestV = 0.0f;
+            for (size_t panelIndex = 0; panelIndex < uiLayers_.size(); ++panelIndex) {
+                const auto &panel = uiPanelPlacement_[panelIndex];
+                const float distance = (panel.z - localOriginZ) / localDirectionZ;
+                if (distance <= 0.0f || distance >= bestDistance) continue;
                 const float x = localOriginX + distance * localDirectionX;
                 const float y = localOriginY + distance * direction.y;
-                const float halfWidth = kUiPanelMeters * 0.5f;
+                const float halfWidth = panel.width * 0.5f;
                 const float halfHeight = halfWidth * kUiHeight / kUiPanelWidth;
-                for (size_t panel = 0; panel < uiLayers_.size(); ++panel) {
-                    const float center = panel == 0 ? -kUiPanelCenterX : kUiPanelCenterX;
-                    if (std::abs(x - center) > halfWidth ||
-                        std::abs(y - kUiPanelCenterY) > halfHeight) continue;
-                    cursorHit[hand] = uiHit[hand] = true;
-                    uiRayDistances_[hand] = distance;
-                    cursorX[hand] = (static_cast<float>(panel) +
-                        0.5f + (x - center) / kUiPanelMeters) * 0.5f;
-                    cursorY[hand] = 0.5f - (y - kUiPanelCenterY) / (2.0f * halfHeight);
-                    break;
+                if (std::abs(x - panel.x) > halfWidth ||
+                    std::abs(y - panel.y) > halfHeight) continue;
+                bestPanel = panelIndex;
+                bestDistance = distance;
+                bestX = x; bestY = y;
+                bestU = 0.5f + (x - panel.x) / panel.width;
+                bestV = 0.5f - (y - panel.y) / (2.0f * halfHeight);
+            }
+            if (bestPanel < uiLayers_.size()) {
+                cursorHit[hand] = uiHit[hand] = true;
+                uiRayDistances_[hand] = bestDistance;
+                cursorX[hand] = (static_cast<float>(bestPanel) + bestU) * 0.5f;
+                cursorY[hand] = bestV;
+                if (pressed[hand] && (bestV < 0.12f ||
+                                     (bestU > 0.86f && bestV > 0.86f))) {
+                    drag.mode = bestV < 0.12f ? UiDragMode::Move : UiDragMode::Resize;
+                    drag.panel = bestPanel;
+                    drag.start = uiPanelPlacement_[bestPanel];
+                    drag.controllerZ = localOriginZ;
+                    drag.offsetX = bestX - drag.start.x;
+                    drag.offsetY = bestY - drag.start.y;
+                    drag.hitX = bestX; drag.hitY = bestY;
+                    log("event=VULKAN_UI_PANEL_DRAG_START panel=" +
+                        std::to_string(bestPanel) + " mode=" +
+                        (drag.mode == UiDragMode::Move ? "move" : "resize") +
+                        " hand=" + std::to_string(hand));
                 }
-                if (uiHit[hand]) continue;
+                continue;
             }
         }
         if (config.mode == VrDisplayMode::Cinema) {
@@ -1333,6 +1410,7 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
     }
     for (size_t hand = 0; hand < pressed.size(); ++hand) {
         if (!pressed[hand]) continue;
+        if (uiDrags_[hand].mode != UiDragMode::None) continue;
         if (uiHit[hand] && pointer_) pointer_(cursorX[hand], cursorY[hand], true);
         else if (hand == 1) {
             // The XR render thread must never wait for the mpv core, which
@@ -1364,7 +1442,7 @@ bool OpenXrVulkanMpvRenderer::Impl::renderXrFrame(const VrPlaybackConfig &config
     }
     if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=models");
     controllerModels_.update(frame.predictedDisplayTime, modelsChanged,
-                             aimPoses_, controllerTracked_, uiRayDistances_);
+                             aimPoses_, controllerTracked_, uiRayDistances_, controllerClickDown_);
     if (modelsChanged) log("event=VULKAN_CONTROLLER_REFRESH stage=complete");
     if (!frame.shouldRender) return session_->endFrame(frame, {}, &lastFrameError_);
     bool mpvRendered = false;

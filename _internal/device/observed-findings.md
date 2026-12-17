@@ -76,3 +76,7 @@ For every new device run, capture build label, SteamOS/runtime version, selected
 
 - Normal cinema playback and controller clicks work on device. The Steam Frame controller model remains invisible.
 - This log has the old `UI_POINTER_EVAL_COMPLETE target=1` format and lacks model-pose and controller-layer events added in build `0.01.35`. GitHub Actions completed `0.01.35`, but this capture does not establish that the headset ran it. Use a log from the installed build to distinguish model pose, geometry, and layer issues.
+
+## `steamframe-hwdec (25).log` (2026-12-16)
+
+- Build `0.01.36` submitted two independent UI quad layers and the controller projection layer. The right-hand runtime model loaded from SteamVR, reported a valid pose, and the ray was visible, but the model mesh itself remained invisible. The controller atlas is very dark (mean RGB roughly 15/255). Investigate per-node visibility and brighten the unlit runtime mesh while preserving its geometry.
