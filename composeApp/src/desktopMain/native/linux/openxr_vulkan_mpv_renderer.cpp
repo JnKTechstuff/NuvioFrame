@@ -165,9 +165,9 @@ private:
         XrCompositionLayerProjectionView layerView{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
     };
     struct UiPanelPlacement { float x, y, z, width; };
-    enum class UiDragMode { None, Move, Resize };
+    enum class UiDragMode { Idle, Move, Resize };
     struct UiDrag {
-        UiDragMode mode = UiDragMode::None;
+        UiDragMode mode = UiDragMode::Idle;
         size_t panel = 0;
         UiPanelPlacement start{};
         float controllerZ = 0.0f;
@@ -1221,7 +1221,7 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
             (XR_SUCCEEDED(triggerResult) && trigger.isActive && trigger.currentState >= 0.65f);
         pressed[hand] = down && !controllerClickDown_[hand];
         controllerClickDown_[hand] = down;
-        if (!down && uiDrags_[hand].mode != UiDragMode::None) {
+        if (!down && uiDrags_[hand].mode != UiDragMode::Idle) {
             const auto &panel = uiPanelPlacement_[uiDrags_[hand].panel];
             log("event=VULKAN_UI_PANEL_DRAG_END panel=" +
                 std::to_string(uiDrags_[hand].panel) + " width=" +
@@ -1262,7 +1262,7 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
         const float localDirectionX = cUi * direction.x - sUi * direction.z;
         const float localDirectionZ = sUi * direction.x + cUi * direction.z;
         auto &drag = uiDrags_[hand];
-        if (drag.mode != UiDragMode::None) {
+        if (drag.mode != UiDragMode::Idle) {
             if (localDirectionZ < -0.001f) {
                 auto &panel = uiPanelPlacement_[drag.panel];
                 if (drag.mode == UiDragMode::Move) {
@@ -1410,7 +1410,7 @@ bool OpenXrVulkanMpvRenderer::Impl::updateActions(
     }
     for (size_t hand = 0; hand < pressed.size(); ++hand) {
         if (!pressed[hand]) continue;
-        if (uiDrags_[hand].mode != UiDragMode::None) continue;
+        if (uiDrags_[hand].mode != UiDragMode::Idle) continue;
         if (uiHit[hand] && pointer_) pointer_(cursorX[hand], cursorY[hand], true);
         else if (hand == 1) {
             // The XR render thread must never wait for the mpv core, which
